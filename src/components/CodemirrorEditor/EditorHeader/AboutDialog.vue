@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import fetch from '@/utils/fetch'
+import type { MoreDetail } from '@/utils/versionCheck'
+import { checkVersion, compareVersions, fetchMoreDetail } from '@/utils/versionCheck'
 import { version } from '../../../../package.json'
 
 const props = defineProps({
@@ -28,16 +29,32 @@ const links = ref([
 
 const validLinks = computed(() => links.value.filter(link => !!link.url))
 
-async function getAddress() {
+async function applyMoreDetail(detail: MoreDetail | null) {
+  const url = detail?.url || defaultMoreDetail
+  links.value = links.value.map(link => link.label === `了解更多` ? { ...link, url } : link)
+}
+
+type VersionCheckState = `idle` | `checking` | `latest` | `update` | `error`
+const versionState = ref<VersionCheckState>(`idle`)
+const latestVersion = ref(``)
+const releaseUrl = ref(``)
+
+async function runVersionCheck(force = false) {
+  if (versionState.value === `checking`) {
+    return
+  }
+  versionState.value = `checking`
+  const detail = await fetchMoreDetail()
+  applyMoreDetail(detail)
   try {
-    const data = (await fetch.get(
-      `https://docs.auiapps.top/moredetail.json?t=${Date.now()}`,
-    )) as { url: string }
-    links.value = links.value.map(link => link.label === `了解更多` ? { ...link, url: data.url || defaultMoreDetail } : link)
+    const info = await checkVersion({ currentVersion: version, detail, force })
+    latestVersion.value = info.version
+    releaseUrl.value = info.releaseUrl
+    versionState.value = compareVersions(info.version, version) > 0 ? `update` : `latest`
   }
   catch (error) {
-    links.value = links.value.map(link => link.label === `了解更多` ? { ...link, url: defaultMoreDetail } : link)
-    console.error(`请求失败:`, error)
+    console.error(`检查更新失败:`, error)
+    versionState.value = `error`
   }
 }
 
@@ -45,7 +62,7 @@ watch(
   () => props.visible,
   (val) => {
     if (val) {
-      getAddress()
+      runVersionCheck()
     }
   },
 )
@@ -59,7 +76,10 @@ function onRedirect(url: string) {
   <Dialog :open="props.visible" @update:open="onUpdate">
     <DialogContent>
       <DialogHeader>
-        <DialogTitle>Docs<sup style="color:red">+</sup></DialogTitle>
+        <DialogTitle class="flex items-baseline gap-2">
+          <span>Docs<sup style="color:red">+</sup></span>
+          <span class="text-muted-foreground text-xs font-normal"><i>Based on Doocs</i></span>
+        </DialogTitle>
       </DialogHeader>
       <div class="text-center">
         <h3 class="flex flex-wrap items-center justify-center gap-2">
@@ -68,7 +88,29 @@ function onRedirect(url: string) {
             v{{ version }}
           </span>
         </h3>
-        <p><i>Based on Doocs</i></p>
+        <div class="mt-2 flex flex-wrap items-center justify-center gap-2 text-xs">
+          <span v-if="versionState === `latest`" class="text-muted-foreground">已是最新版本</span>
+          <template v-else-if="versionState === `update`">
+            <span class="text-muted-foreground">发现新版本</span>
+            <button
+              type="button"
+              class="text-primary cursor-pointer font-medium underline underline-offset-2"
+              @click="onRedirect(releaseUrl)"
+            >
+              v{{ latestVersion }}
+            </button>
+          </template>
+          <span v-else-if="versionState === `error`" class="text-muted-foreground">检查更新失败，请检查网络后重试</span>
+          <Button
+            variant="outline"
+            size="xs"
+            class="text-xs"
+            :disabled="versionState === `checking`"
+            @click="runVersionCheck(true)"
+          >
+            {{ versionState === `checking` ? `检查中…` : `检查更新` }}
+          </Button>
+        </div>
         <div class="flex">
           <img
             class="mx-auto my-5"
