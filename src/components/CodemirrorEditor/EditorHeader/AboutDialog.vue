@@ -29,8 +29,12 @@ const links = ref([
 
 const validLinks = computed(() => links.value.filter(link => !!link.url))
 
-async function applyMoreDetail(detail: MoreDetail | null) {
-  const url = detail?.url || defaultMoreDetail
+function applyMoreDetail(detail: MoreDetail | null) {
+  // On a successful response, an empty or missing url hides the link.
+  // Only fall back to the default link when the request itself failed.
+  const url = detail
+    ? (typeof detail.url === `string` ? detail.url.trim() : ``)
+    : defaultMoreDetail
   links.value = links.value.map(link => link.label === `了解更多` ? { ...link, url } : link)
 }
 
