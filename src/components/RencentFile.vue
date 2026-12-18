@@ -1,20 +1,25 @@
 <script setup lang="ts">
-import { Download, FileCode, FileText, FolderOpen, Image, RefreshCw, Upload, X } from 'lucide-vue-next'
+import { Check, Download, FileCode, FileText, Folder, FolderOpen, FolderPlus, Image, RefreshCw, Upload, X } from 'lucide-vue-next'
+import { toast } from 'vue-sonner'
 import {
   Command,
   CommandGroup,
   CommandInput,
   CommandItem,
   CommandList,
+  CommandShortcut,
 } from '@/components/ui/command'
 
 import {
   Dialog,
+  DialogClose,
   DialogContent,
 } from '@/components/ui/dialog'
 
+import { useVaultPicker } from '@/composables/useVaultPicker'
 import { ctrlSign } from '@/config'
 import { useVaultStore } from '@/stores/vault'
+import type { VaultSummary } from '@/types/vault'
 
 const emit = defineEmits<{
   searchResultOpened: [postId: string]
@@ -22,10 +27,15 @@ const emit = defineEmits<{
 
 const store = useStore()
 const vaultStore = useVaultStore()
+const { pickVault, dialog: pickerDialog } = useVaultPicker()
 const openedCommandPalette = defineModel<boolean>('openedCommandPalette')
 
 // 搜索关键字
 const searchWord = ref('')
+const workspaceView = ref(false)
+const whichTab = ref('recent')
+let lastTab = 'recent'
+const commandRef = ref<any>(null)
 
 const commandGroup = [
   {
@@ -94,80 +104,206 @@ const commandGroup = [
   },
   {
     label: '切换仓库',
-    description: '在顶部仓库菜单中切换本地仓库',
+    description: '切换到本地仓库或草稿区',
     icon: FolderOpen,
     kbd: [],
+    keepOpen: true,
     action: () => {
-      toast.info(`请使用顶部菜单切换仓库`)
+      openWorkspaceView()
     },
   },
 ]
 
-const filteredPosts = computed(() => {
-  const keyword = searchWord.value.toLowerCase()
+const keyword = computed(() => searchWord.value.trim().toLowerCase())
 
+const filteredPosts = computed(() => {
   return store.posts.filter(post =>
     !post.isFolder
-    && (post.title.toLowerCase().includes(keyword)
-      || post.path.toLowerCase().includes(keyword)),
+    && (post.title.toLowerCase().includes(keyword.value)
+      || post.path.toLowerCase().includes(keyword.value)),
   )
 })
 
 const filteredCommands = computed(() => {
-  const keyword = searchWord.value.toLowerCase()
-
   return commandGroup.filter(command =>
-    command.label.toLowerCase().includes(keyword) || command.description.toLowerCase().includes(keyword),
+    command.label.toLowerCase().includes(keyword.value) || command.description.toLowerCase().includes(keyword.value),
   )
 })
 
+const filteredVaults = computed(() => {
+  return vaultStore.vaults.filter(vault =>
+    !keyword.value || vault.name.toLowerCase().includes(keyword.value),
+  )
+})
+
+const showDraftsWorkspaceItem = computed(() => {
+  return !keyword.value || `草稿区`.includes(keyword.value) || `草稿`.includes(keyword.value)
+})
+
+const workspaceActions = computed(() => {
+  return [
+    { label: `新建仓库`, description: `选择一个本地文件夹创建新仓库`, mode: `create` as const },
+    { label: `打开已有仓库`, description: `打开已经初始化的 Docs+ 仓库`, mode: `open` as const },
+  ].filter(action =>
+    !keyword.value
+    || action.label.toLowerCase().includes(keyword.value)
+    || action.description.toLowerCase().includes(keyword.value),
+  )
+})
+
+const workspaceHasResults = computed(() => {
+  return showDraftsWorkspaceItem.value || filteredVaults.value.length > 0 || workspaceActions.value.length > 0
+})
+
+function focusCommandInput() {
+  nextTick(() => {
+    const inputEl = commandRef.value?.$el?.querySelector(`input`)
+    inputEl?.focus()
+  })
+}
+
+function openWorkspaceView() {
+  searchWord.value = ``
+  workspaceView.value = true
+  focusCommandInput()
+}
+
+function backToCommands() {
+  workspaceView.value = false
+  searchWord.value = ``
+  whichTab.value = `commands`
+  focusCommandInput()
+}
+
+function closePalette() {
+  searchWord.value = ``
+  workspaceView.value = false
+  openedCommandPalette.value = false
+}
+
+function handleEscape(event: KeyboardEvent) {
+  if (!workspaceView.value) {
+    return
+  }
+  event.preventDefault()
+  event.stopPropagation()
+  backToCommands()
+}
+
 function openPost(post: RecentItem | Post) {
-  searchWord.value = ''
-  emit('searchResultOpened', post.id)
+  searchWord.value = ``
+  emit(`searchResultOpened`, post.id)
   openedCommandPalette.value = false
 }
 
 function openCommand(command: any) {
-  searchWord.value = ''
+  if (command.keepOpen) {
+    command.action()
+    return
+  }
+  searchWord.value = ``
   command.action()
   openedCommandPalette.value = false
 }
 
-const whichTab = ref('recent')
-let lastTab = 'recent'
+function vaultStatusDescription(vault: VaultSummary) {
+  const isCurrent = vaultStore.workspace.kind === `vault` && vaultStore.workspace.vaultId === vault.id
+  if (isCurrent) {
+    return `当前仓库`
+  }
+  switch (vault.status) {
+    case `ready`:
+      return `可访问`
+    case `needs-permission`:
+      return `点击后请求文件夹授权`
+    case `missing`:
+      return `文件夹已丢失，点击重新关联`
+    default:
+      return `暂时无法访问`
+  }
+}
+
+async function switchToVault(vault: VaultSummary) {
+  if (vaultStore.workspace.kind === `vault` && vaultStore.workspace.vaultId === vault.id) {
+    return
+  }
+  if (vault.status === `missing`) {
+    const ok = await vaultStore.relinkVault(vault.id)
+    if (ok) {
+      toast.success(`已重新关联仓库「${vault.name}」`)
+    }
+    return
+  }
+  const ok = await vaultStore.switchToVault(vault.id)
+  if (!ok) {
+    toast.error(`无法打开仓库「${vault.name}」`)
+  }
+}
+
+function selectVault(vault: VaultSummary) {
+  closePalette()
+  void switchToVault(vault)
+}
+
+function selectDrafts() {
+  closePalette()
+  void vaultStore.enterDrafts()
+}
+
+function selectVaultPickerAction(mode: 'create' | 'open') {
+  closePalette()
+  void pickVault(mode)
+}
 
 watch(searchWord, (newVal) => {
+  if (workspaceView.value) {
+    return
+  }
   if (newVal) {
-    lastTab = whichTab.value === 'search' ? lastTab : whichTab.value
-    whichTab.value = 'search'
+    lastTab = whichTab.value === `search` ? lastTab : whichTab.value
+    whichTab.value = `search`
   }
   else {
     whichTab.value = lastTab
   }
 })
 
-const commandRef = ref<any>(null)
+watch(openedCommandPalette, (open) => {
+  if (!open) {
+    searchWord.value = ``
+    workspaceView.value = false
+  }
+})
 
 function changeTab(tab: 'recent' | 'commands') {
   whichTab.value = tab
 
-  nextTick(() => {
-    const inputEl = commandRef.value?.$el?.querySelector('input')
-    inputEl?.focus()
-  })
+  focusCommandInput()
 }
 </script>
 
 <template>
   <Dialog v-model:open="openedCommandPalette">
     <DialogContent class="max-w-xl overflow-hidden p-0" :show-close="false">
-      <Command ref="commandRef" class="shadow-md md:min-w-[450px]">
+      <Command ref="commandRef" class="shadow-md md:min-w-[450px]" @keydown.esc="handleEscape">
         <CommandInput
           v-model="searchWord"
-          placeholder="搜文件和命令..."
+          :placeholder="workspaceView ? '搜索工作区...' : '搜文件和命令...'"
           class="h-11 border-0 focus:outline-none focus:ring-0"
         />
-        <div v-show="!searchWord" class="flex gap-2 px-3 pt-3 text-xs opacity-70">
+        <div v-if="workspaceView" class="flex gap-2 px-3 pt-3 text-xs opacity-70">
+          <button
+            class="hover:text-foreground cursor-pointer transition-colors"
+            @click="backToCommands"
+          >
+            ← 返回命令中心
+          </button>
+          <span class="text-muted-foreground ml-auto">切换工作区</span>
+          <DialogClose class="focus:ring-ring ml-2 rounded-sm opacity-70 transition-opacity disabled:pointer-events-none hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-offset-2">
+            <X class="h-3 w-3" />
+          </DialogClose>
+        </div>
+        <div v-else v-show="!searchWord" class="flex gap-2 px-3 pt-3 text-xs opacity-70">
           <button
             :class="whichTab === 'recent' ? 'border-b-2 border-grey-500' : ''"
             @click="changeTab('recent')"
@@ -184,7 +320,77 @@ function changeTab(tab: 'recent' | 'commands') {
             <X class="h-3 w-3" />
           </DialogClose>
         </div>
-        <CommandList>
+
+        <CommandList v-if="workspaceView">
+          <div
+            v-if="searchWord && !workspaceHasResults"
+            class="text-muted-foreground py-6 text-center text-sm"
+          >
+            没有匹配的工作区
+          </div>
+
+          <CommandGroup v-if="showDraftsWorkspaceItem" heading="草稿区">
+            <CommandItem
+              value="草稿区"
+              class="cursor-pointer px-3 py-3"
+              @select="selectDrafts"
+            >
+              <FileText class="mr-2 size-4 shrink-0 opacity-70" />
+              <div class="flex flex-col">
+                <span class="text-sm">草稿区</span>
+                <span class="text-muted-foreground text-xs">
+                  仅保存在浏览器中
+                </span>
+              </div>
+              <Check v-if="vaultStore.isDraftsWorkspace" class="ml-auto size-4" />
+            </CommandItem>
+          </CommandGroup>
+
+          <CommandGroup v-if="filteredVaults.length > 0" heading="本地仓库">
+            <CommandItem
+              v-for="vault in filteredVaults"
+              :key="vault.id"
+              :value="vault.name"
+              class="cursor-pointer px-3 py-3"
+              @select="selectVault(vault)"
+            >
+              <Folder class="mr-2 size-4 shrink-0 opacity-70" />
+              <div class="flex flex-col">
+                <span class="text-sm">{{ vault.name }}</span>
+                <span class="text-muted-foreground text-xs">
+                  {{ vaultStatusDescription(vault) }}
+                </span>
+              </div>
+              <Check
+                v-if="vaultStore.workspace.kind === 'vault' && vaultStore.workspace.vaultId === vault.id"
+                class="ml-auto size-4"
+              />
+            </CommandItem>
+          </CommandGroup>
+
+          <div v-if="vaultStore.vaults.length === 0 && !searchWord" class="text-muted-foreground px-3 py-2 text-xs">
+            还没有本地仓库，可以先新建或打开一个。
+          </div>
+
+          <CommandGroup v-if="workspaceActions.length > 0" heading="仓库管理">
+            <CommandItem
+              v-for="action in workspaceActions"
+              :key="action.mode"
+              :value="action.label"
+              class="cursor-pointer px-3 py-3"
+              @select="selectVaultPickerAction(action.mode)"
+            >
+              <FolderPlus v-if="action.mode === 'create'" class="mr-2 size-4 shrink-0 opacity-70" />
+              <FolderOpen v-else class="mr-2 size-4 shrink-0 opacity-70" />
+              <div class="flex flex-col">
+                <span class="text-sm">{{ action.label }}</span>
+                <span class="text-muted-foreground text-xs">{{ action.description }}</span>
+              </div>
+            </CommandItem>
+          </CommandGroup>
+        </CommandList>
+
+        <CommandList v-else>
           <div
             v-if="searchWord && filteredPosts.length === 0 && filteredCommands.length === 0"
             class="text-muted-foreground py-6 text-center text-sm"
@@ -259,4 +465,5 @@ function changeTab(tab: 'recent' | 'commands') {
       </Command>
     </DialogContent>
   </Dialog>
+  <component :is="pickerDialog" />
 </template>
