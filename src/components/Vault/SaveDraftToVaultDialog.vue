@@ -323,14 +323,18 @@ async function handleSave() {
                 <FolderOpen class="text-muted-foreground h-4 w-4 shrink-0" />
                 <span>仓库根目录</span>
               </button>
-              <FolderPickerTree
+              <div
                 v-if="folderTree.length"
-                :nodes="folderTree"
-                :selected-path="selectedFolderPath"
-                :expanded-paths="expandedPaths"
-                @select="selectedFolderPath = $event"
-                @toggle-expand="toggleExpand"
-              />
+                class="border-border ml-4 border-l pl-1"
+              >
+                <FolderPickerTree
+                  :nodes="folderTree"
+                  :selected-path="selectedFolderPath"
+                  :expanded-paths="expandedPaths"
+                  @select="selectedFolderPath = $event"
+                  @toggle-expand="toggleExpand"
+                />
+              </div>
               <div v-else-if="treeLoaded" class="text-muted-foreground px-2 py-3 text-xs">
                 仓库里还没有子文件夹
               </div>

@@ -6,11 +6,9 @@ interface Props {
   nodes: VaultFolderNode[]
   selectedPath?: string
   expandedPaths?: Set<string>
-  level?: number
 }
 
 const props = withDefaults(defineProps<Props>(), {
-  level: 0,
   expandedPaths: () => new Set<string>(),
 })
 
@@ -38,7 +36,6 @@ function handleSelect(path: string) {
         type="button"
         class="w-full flex items-center gap-1 rounded px-2 py-1.5 text-left text-sm transition-colors"
         :class="selectedPath === node.path ? 'bg-primary/10 text-primary font-medium' : 'hover:bg-muted/60'"
-        :style="{ paddingLeft: `${level * 16 + 8}px` }"
         @click="handleSelect(node.path)"
       >
         <span
@@ -56,15 +53,18 @@ function handleSelect(path: string) {
         <span class="truncate">{{ node.name }}</span>
       </button>
 
-      <FolderPickerTree
+      <div
         v-if="isExpanded(node.path) && node.children.length"
-        :nodes="node.children"
-        :selected-path="selectedPath"
-        :expanded-paths="expandedPaths"
-        :level="level + 1"
-        @select="emit('select', $event)"
-        @toggle-expand="emit('toggleExpand', $event)"
-      />
+        class="border-border ml-4 border-l pl-1"
+      >
+        <FolderPickerTree
+          :nodes="node.children"
+          :selected-path="selectedPath"
+          :expanded-paths="expandedPaths"
+          @select="emit('select', $event)"
+          @toggle-expand="emit('toggleExpand', $event)"
+        />
+      </div>
     </template>
   </div>
 </template>
