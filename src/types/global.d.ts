@@ -11,6 +11,7 @@ interface Window {
   // File System Access API
   showDirectoryPicker: (options?: {
     mode?: `read` | `readwrite`
+    id?: string
     startIn?: `desktop` | `documents` | `downloads` | `music` | `pictures` | `videos`
   }) => Promise<FileSystemDirectoryHandle>
 

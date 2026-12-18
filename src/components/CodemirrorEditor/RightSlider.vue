@@ -483,41 +483,10 @@ const formatOptions = ref<Format[]>([`rgb`, `hex`, `hsl`, `hsv`])
         </div>
       </div>
       <div class="space-y-2">
-        <div class="flex items-center gap-2">
-          <h2>保存到文件</h2>
-          <Popover>
-            <PopoverTrigger as-child>
-              <button>
-                ?
-              </button>
-            </PopoverTrigger>
-            <PopoverContent class="w-64 text-sm">
-              <div class="space-y-2">
-                <div class="font-bold">
-                  本地文件同步模式：
-                </div>
-                <p>自动：自动保存</p>
-                <p>手动：手动保存</p>
-              </div>
-            </PopoverContent>
-          </Popover>
-        </div>
-        <div class="grid grid-cols-5 justify-items-center gap-2">
-          <Button
-            class="w-full" variant="outline" :class="{
-              'border-black dark:border-white border-2': store.isAutoSync,
-            }" @click="!store.isAutoSync && store.autoSyncChanged()"
-          >
-            自动
-          </Button>
-          <Button
-            class="w-full" variant="outline" :class="{
-              'border-black dark:border-white border-2': !store.isAutoSync,
-            }" @click="store.isAutoSync && store.autoSyncChanged()"
-          >
-            手动
-          </Button>
-        </div>
+        <h2>保存到文件</h2>
+        <p class="text-muted-foreground text-xs leading-relaxed">
+          仓库内的文档会在编辑后自动写回对应的本地文件；草稿区只保存在当前浏览器中。
+        </p>
       </div>
       <div class="space-y-2">
         <h2>自定义 CSS 面板</h2>

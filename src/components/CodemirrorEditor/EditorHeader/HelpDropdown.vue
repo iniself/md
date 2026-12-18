@@ -1,33 +1,24 @@
 <script setup lang="ts">
 import { BookOpenText, Heading, Signpost } from 'lucide-vue-next'
-import { v4 as uuid } from 'uuid'
 import DEFAULT_CONTENT from '@/assets/example/markdown.md?raw'
 import { useStore } from '@/stores'
+import { useVaultStore } from '@/stores/vault'
 
 const aboutDialogVisible = ref(false)
 const fundDialogVisible = ref(false)
 const onboardingByMenu = ref(false)
 
 const store = useStore()
-function generateHelpContent() {
+const vaultStore = useVaultStore()
+async function generateHelpContent() {
   const title = `Markdown语法`
-  const parentId = null
-  if (store.posts.some(post => post.title === title))
+  if (store.posts.some(post => post.title === title)) {
     return toast.error(`语法文档已存在。删掉可以重新生成`)
-  const newPost: any = {
-    id: uuid(),
-    title,
-    content: `${DEFAULT_CONTENT}`,
-    history: [
-      { datetime: new Date().toLocaleString(`zh-cn`), content: `${DEFAULT_CONTENT}` },
-    ],
-    createDatetime: new Date(),
-    updateDatetime: new Date(),
-    parentId,
   }
-  store.posts.push(newPost)
-  store.currentPostId = newPost.id
-  toast.success(`语法文档已经生成`)
+  const created = await vaultStore.createFile(title, null, `${DEFAULT_CONTENT}`)
+  if (created) {
+    toast.success(`语法文档已经生成`)
+  }
 }
 </script>
 

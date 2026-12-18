@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Download, FileCode, FileText, Image, Upload, X } from 'lucide-vue-next'
+import { Download, FileCode, FileText, FolderOpen, Image, RefreshCw, Upload, X } from 'lucide-vue-next'
 import {
   Command,
   CommandGroup,
@@ -14,12 +14,14 @@ import {
 } from '@/components/ui/dialog'
 
 import { ctrlSign } from '@/config'
+import { useVaultStore } from '@/stores/vault'
 
 const emit = defineEmits<{
   searchResultOpened: [postId: string]
 }>()
 
 const store = useStore()
+const vaultStore = useVaultStore()
 const openedCommandPalette = defineModel<boolean>('openedCommandPalette')
 
 // 搜索关键字
@@ -72,14 +74,42 @@ const commandGroup = [
       store.exportEditorContent2MD()
     },
   },
+  {
+    label: '刷新当前工作区',
+    description: '重新扫描仓库文件或刷新草稿列表',
+    icon: RefreshCw,
+    kbd: [],
+    action: () => {
+      void vaultStore.refreshCurrent()
+    },
+  },
+  {
+    label: '进入草稿区',
+    description: '切换到只保存在浏览器中的草稿',
+    icon: FileText,
+    kbd: [],
+    action: () => {
+      void vaultStore.enterDrafts()
+    },
+  },
+  {
+    label: '切换仓库',
+    description: '在顶部仓库菜单中切换本地仓库',
+    icon: FolderOpen,
+    kbd: [],
+    action: () => {
+      toast.info(`请使用顶部菜单切换仓库`)
+    },
+  },
 ]
 
 const filteredPosts = computed(() => {
   const keyword = searchWord.value.toLowerCase()
 
   return store.posts.filter(post =>
-    post.title.toLowerCase().includes(keyword)
-    || post.path.toLowerCase().includes(keyword),
+    !post.isFolder
+    && (post.title.toLowerCase().includes(keyword)
+      || post.path.toLowerCase().includes(keyword)),
   )
 })
 

@@ -1,16 +1,21 @@
 <script setup lang="ts">
-import { onMounted } from 'vue'
+import { onBeforeUnmount, onMounted } from 'vue'
 import { Toaster } from '@/components/ui/sonner'
-import { useFolderSourceStore } from '@/stores/folderSource'
+import VaultGate from '@/components/Vault/VaultGate.vue'
+import { useFolderFileSync } from '@/composables/useFolderFileSync'
+import { useVaultStore } from '@/stores/vault'
 import CodemirrorEditor from '@/views/CodemirrorEditor.vue'
 
 const store = useStore()
-const folderSourceStore = useFolderSourceStore()
+const vaultStore = useVaultStore()
+useFolderFileSync()
+
+let removeExternalWatchers: (() => void) | null = null
 
 function handleKeydown(e: KeyboardEvent) {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === `s`) {
     e.preventDefault()
-    folderSourceStore.startSavePostToFile = true
+    void vaultStore.saveCurrentPost()
   }
 
   if (
@@ -18,7 +23,7 @@ function handleKeydown(e: KeyboardEvent) {
     || (e.key.toLowerCase() === 'o' && e.metaKey && e.shiftKey)
   ) {
     e.preventDefault()
-    store.isOpenFolderPanel = !store.isOpenFolderPanel
+    store.toggleLeftPanelMode()
   }
 
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === `p`) {
@@ -35,7 +40,7 @@ function handleKeydown(e: KeyboardEvent) {
   }
 }
 
-onMounted(() => {
+onMounted(async () => {
   const raw = localStorage.getItem(`localConfig`)
   const config = raw ? JSON.parse(raw) : null
   if (config && (config.port || config.imagePath)) {
@@ -47,12 +52,20 @@ onMounted(() => {
     }
   }
   document.addEventListener(`keydown`, handleKeydown)
+  removeExternalWatchers = vaultStore.setupExternalChangeWatchers()
+  await vaultStore.init()
+})
+
+onBeforeUnmount(() => {
+  document.removeEventListener(`keydown`, handleKeydown)
+  removeExternalWatchers?.()
 })
 </script>
 
 <template>
   <AppSplash />
-  <CodemirrorEditor />
+  <CodemirrorEditor v-if="vaultStore.gate === 'ready'" />
+  <VaultGate v-else />
   <Toaster
     rich-colors
     position="top-center"

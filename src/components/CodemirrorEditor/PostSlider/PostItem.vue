@@ -3,17 +3,21 @@ import {
   ChevronRight,
   Edit3,
   Ellipsis,
+  FileText,
   Folder,
+  FolderOpen,
+  FolderPlus,
   History,
   Info,
   Paperclip,
   PlusSquare,
+  Save,
   Trash2,
 } from 'lucide-vue-next'
-import { watch } from 'vue'
 import { useStore } from '@/stores'
+import { useVaultStore } from '@/stores/vault'
 
-interface Post {
+interface TreeNode {
   id: string
   title: string
   content: string
@@ -24,40 +28,29 @@ interface Post {
   }[]
   createDatetime: Date
   updateDatetime: Date
-  // 父标签
   parentId?: string | null
-  // 展开状态
   collapsed?: boolean
   isFolder?: boolean
-  localFile?: string | null
-  nodePath?: string | null
+  vaultId?: string | null
+  filePath?: string | null
 }
 
 const props = defineProps<{
-  // 父文章的 ID，如果值是 null，则日表示这是第一层文件
+  // Parent node id, null means root level
   parentId: string | null
-  // 排序好的文章列表
-  sortedPosts: Post[]
-  // 开始重命名文章
+  // Sorted nodes
+  sortedPosts: TreeNode[]
   startRenamePost: (id: string) => void
-  // 打开历史记录对话框
   openHistoryDialog: (id: string) => void
-  // 打开详情对话框
-  openDetailDialog: (post: Post) => void
-  // 开始删除文章
+  openDetailDialog: (post: TreeNode) => void
   startDelPost: (id: string) => void
-  // 拖拽目的地 ID
   dropTargetId: string | null
-  // 设置拖拽目的地
   setDropTargetId: (id: string | null) => void
-  // 被拖拽对象
   dragSourceId: string | null
-  // 设置被拖拽对象
   setDragSourceId: (id: string | null) => void
   handleDrop: (targetId: string | null) => void
   handleDragEnd: () => void
-  // 以添加子文章的方式打开对话框
-  openAddPostDialog: (parentId: string) => void
+  openAddDialog: (parentId: string | null, mode: 'file' | 'folder') => void
 }>()
 
 const emit = defineEmits<{
@@ -65,23 +58,14 @@ const emit = defineEmits<{
 }>()
 
 const store = useStore()
+const vaultStore = useVaultStore()
 
-/* ============ 新增内容 ============ */
-const isOpenAddDialog = ref(false)
-const addPostInputVal = ref(``)
-watch(isOpenAddDialog, (o) => {
-  if (o)
-    addPostInputVal.value = ``
-})
-
-// 新增：拖拽开始时记录ID并设置数据
 function handleDragStart(id: string, e: DragEvent) {
   props.setDragSourceId(id)
   e.dataTransfer?.setData(`text/plain`, id)
-  e.dataTransfer!.effectAllowed = `move` // 明确拖拽效果
+  e.dataTransfer!.effectAllowed = `move`
 }
 
-/* ============ 折叠展开 ============ */
 function togglePostExpanded(postId: string) {
   const targetPost = store.posts.find(p => p.id === postId)
   if (targetPost) {
@@ -89,44 +73,58 @@ function togglePostExpanded(postId: string) {
   }
 }
 
-/*
- * 判断文章是否有子文章
- */
 function isHasChild(postId: string) {
   return props.sortedPosts.some(p => p.parentId === postId)
+}
+
+function handleNodeClick(post: TreeNode) {
+  if (post.isFolder) {
+    togglePostExpanded(post.id)
+    return
+  }
+  emit(`selectPost`, post.id)
+}
+
+function handleNodeDrop(post: TreeNode) {
+  if (!post.isFolder) {
+    return
+  }
+  props.handleDrop(post.id)
+}
+
+function isOnlyFile(post: TreeNode) {
+  return !post.isFolder && store.posts.filter(item => !item.isFolder).length <= 1
 }
 </script>
 
 <template>
   <div v-for="post in props.sortedPosts.filter(p => (props.parentId == null && p.parentId == null) || p.parentId === props.parentId)" :key="post.id">
-    <!-- 根文章外层容器 -->
     <a
       class="w-full inline-flex cursor-pointer items-center gap-1 rounded p-2 text-sm transition-colors"
       :class="[
         // eslint-disable-next-line vue/prefer-separate-static-class
         'hover:text-primary-foreground hover:bg-primary',
         {
-          'bg-primary text-primary-foreground shadow-sm': store.currentPostId === post.id,
+          'bg-primary text-primary-foreground shadow-sm': store.currentPostId === post.id && !post.isFolder,
           'opacity-50': props.dragSourceId === post.id,
-          'outline-2 outline-dashed outline-primary  border-gray-200 bg-gray-400/50 dark:border-gray-200 dark:bg-gray-500/50':
-            props.dropTargetId === post.id,
+          'outline-2 outline-dashed outline-primary border-gray-200 bg-gray-400/50 dark:border-gray-200 dark:bg-gray-500/50':
+            props.dropTargetId === post.id && post.isFolder,
         },
       ]"
       draggable="true"
       @dragstart="handleDragStart(post.id, $event)"
       @dragend="props.handleDragEnd"
-      @drop.prevent="props.handleDrop(post.id)"
-      @dragover.stop.prevent="props.setDropTargetId(post.id)"
-      @dragleave.prevent="props.setDropTargetId(null)"
-      @click="emit('selectPost', post.id)"
+      @drop.stop.prevent="handleNodeDrop(post)"
+      @dragover.stop.prevent="post.isFolder && props.setDropTargetId(post.id)"
+      @dragleave.stop.prevent="props.setDropTargetId(null)"
+      @click="handleNodeClick(post)"
     >
-      <!-- 折叠展开图标 -->
       <Button
         size="xs"
         variant="ghost"
         class="h-max p-0.5"
-        :class="isHasChild(post.id) ? 'opacity-100' : 'opacity-0'"
-        @click.stop="isHasChild(post.id) && togglePostExpanded(post.id)"
+        :class="post.isFolder ? 'opacity-100' : 'opacity-0'"
+        @click.stop="post.isFolder && togglePostExpanded(post.id)"
       >
         <ChevronRight
           class="size-4 transition-transform"
@@ -137,7 +135,15 @@ function isHasChild(postId: string) {
       <TooltipProvider :delay-duration="200">
         <Tooltip>
           <TooltipTrigger as-child>
-            <span class="line-clamp-1"><Paperclip v-if="post.localFile && !post.isFolder" class="mr-2 inline size-4" /><Folder v-else-if="post.isFolder" class="mr-2 inline size-4" /> {{ post.title }}</span>
+            <span class="line-clamp-1 flex items-center gap-1.5">
+              <template v-if="post.isFolder">
+                <FolderOpen v-if="!post.collapsed && isHasChild(post.id)" class="inline size-4 shrink-0" />
+                <Folder v-else class="inline size-4 shrink-0" />
+              </template>
+              <Paperclip v-else-if="post.vaultId" class="inline size-4 shrink-0" />
+              <FileText v-else class="inline size-4 shrink-0" />
+              <span class="truncate">{{ post.title }}</span>
+            </span>
           </TooltipTrigger>
           <TooltipContent side="bottom">
             {{ post.title }}
@@ -145,32 +151,44 @@ function isHasChild(postId: string) {
         </Tooltip>
       </TooltipProvider>
 
-      <!-- 每条文章操作 -->
       <DropdownMenu>
         <DropdownMenuTrigger as-child>
           <Button
             size="xs"
             variant="ghost"
             class="ml-auto h-max p-0.5"
+            @click.stop
           >
             <Ellipsis class="size-4" />
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent>
-          <DropdownMenuItem @click.stop="props.openAddPostDialog(post.id)">
-            <PlusSquare class="mr-2 size-4" /> 新增内容
+          <template v-if="post.isFolder">
+            <DropdownMenuItem @click.stop="props.openAddDialog(post.id, 'file')">
+              <PlusSquare class="mr-2 size-4" /> 新建文件
+            </DropdownMenuItem>
+            <DropdownMenuItem @click.stop="props.openAddDialog(post.id, 'folder')">
+              <FolderPlus class="mr-2 size-4" /> 新建文件夹
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+          </template>
+          <DropdownMenuItem
+            v-if="!post.isFolder && !post.vaultId"
+            @click.stop="vaultStore.openSaveDraftDialog(post.id)"
+          >
+            <Save class="mr-2 size-4" /> 保存到仓库...
           </DropdownMenuItem>
           <DropdownMenuItem @click.stop="props.startRenamePost(post.id)">
             <Edit3 class="mr-2 size-4" /> 重命名
           </DropdownMenuItem>
-          <DropdownMenuItem @click.stop="props.openHistoryDialog(post.id)">
+          <DropdownMenuItem v-if="!post.isFolder" @click.stop="props.openHistoryDialog(post.id)">
             <History class="mr-2 size-4" /> 历史记录
           </DropdownMenuItem>
           <DropdownMenuItem @click.stop="props.openDetailDialog(post)">
             <Info class="mr-2 size-4" /> 更多信息
           </DropdownMenuItem>
           <DropdownMenuItem
-            v-if="store.posts.length > 1"
+            v-if="!isOnlyFile(post)"
             @click.stop="props.startDelPost(post.id)"
           >
             <Trash2 class="mr-2 size-4" /> 删除
@@ -180,7 +198,7 @@ function isHasChild(postId: string) {
     </a>
 
     <div
-      v-if="isHasChild(post.id) && !post.collapsed"
+      v-if="post.isFolder && isHasChild(post.id) && !post.collapsed"
       class="space-y-1 ml-4 mt-1 border-l-2 border-gray-300 pl-1 dark:border-gray-700"
     >
       <PostItem
@@ -196,7 +214,7 @@ function isHasChild(postId: string) {
         :set-drop-target-id="props.setDropTargetId"
         :handle-drag-end="props.handleDragEnd"
         :handle-drop="props.handleDrop"
-        :open-add-post-dialog="props.openAddPostDialog"
+        :open-add-dialog="props.openAddDialog"
         @select-post="emit('selectPost', $event)"
       />
     </div>

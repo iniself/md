@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { ChevronDown, ChevronRight, File, Folder, FolderOpen } from 'lucide-vue-next'
-import type { FileSystemNode } from '@/stores/folderSource'
+import type { WorkspaceTreeNode } from '@/types/vault'
+
+type FileSystemNode = WorkspaceTreeNode
 
 interface Props {
   nodes: FileSystemNode[]

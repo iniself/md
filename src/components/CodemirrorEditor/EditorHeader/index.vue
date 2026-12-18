@@ -9,6 +9,7 @@ import {
   Sun,
   SunMoon,
 } from 'lucide-vue-next'
+import VaultSwitcher from '@/components/Vault/VaultSwitcher.vue'
 import { altKey, altSign, ctrlKey, ctrlSign, shiftSign } from '@/config'
 import { replaceGradientsWithSolidColors } from '@/lib/utils'
 import { useStore } from '@/stores'
@@ -613,7 +614,7 @@ function transformAnchorsToZhihuCards(a: HTMLAnchorElement | HTMLElement, contai
     <div class="space-x-2 hidden sm:flex">
       <Menubar class="menubar">
         <TocMenu v-if="store.isOpenLeftSlider" />
-        <!-- <FileDropdown /> -->
+        <VaultSwitcher />
         <FileDropdown
           @start-copy="fileDropDownStartCopy"
           @end-copy="fileDropDownEndCopy"
@@ -738,7 +739,7 @@ function transformAnchorsToZhihuCards(a: HTMLAnchorElement | HTMLElement, contai
 
       <!-- 复制按钮组 -->
       <div
-        class="space-x-1 bg-background text-background-foreground mx-2 flex items-center border rounded-md"
+        class="bg-background space-x-1 text-background-foreground mx-2 flex items-center border rounded-md"
       >
         <Button variant="ghost" class="shadow-none" @click="copy">
           复制

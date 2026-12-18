@@ -69,8 +69,14 @@ export interface Post {
   // 展开状态
   collapsed?: boolean
   isFolder?: boolean
-  localFile?: string | null
-  nodePath?: string | null
+  vaultId?: string | null
+  filePath?: string | null
+}
+
+export interface WorkspaceSnapshot {
+  posts: Post[]
+  currentPostId: string
+  recentPosts: RecentItem[]
 }
 
 export const useStore = defineStore(`store`, () => {
@@ -169,10 +175,6 @@ export const useStore = defineStore(`store`, () => {
   const isSvgBackgroundless = useStorage(`isSvgBackgroundless`, true)
   const toggleSvgBackgroundless = useToggle(isSvgBackgroundless)
 
-  // 是否自动保存到文件
-  const isAutoSync = useStorage(`isAutoSync`, false)
-  const toggleAutoSync = useToggle(isAutoSync)
-
   // 导出 pdf
   const exportPdfDialogVisible = ref(false)
 
@@ -215,28 +217,272 @@ export const useStore = defineStore(`store`, () => {
   const isOpenRightSlider = useStorage(addPrefix(`is_open_right_slider`), false)
   const isOpenLeftSlider = useStorage(addPrefix(`is_open_left_slider`), true)
   const isOpenPostSlider = useStorage(addPrefix(`is_open_post_slider`), true)
-  const isOpenFolderPanel = useStorage(addPrefix(`is_open_folder_panel`), false)
   const isOpenTocSlider = useStorage(addPrefix(`is_open_toc_slider`), false)
 
+  function toggleLeftPanelMode() {
+    isOpenLeftSlider.value = true
+    if (isOpenTocSlider.value) {
+      isOpenTocSlider.value = false
+      isOpenPostSlider.value = true
+    }
+    else {
+      isOpenTocSlider.value = true
+      isOpenPostSlider.value = false
+    }
+  }
+
   /*******************************
-   * 内容列表 posts：默认就带 id
+   * Workspace storage (vaults + drafts are isolated namespaces)
    ******************************/
-  const posts = useStorage<Post[]>(addPrefix(`posts`), [
-    {
+  const DRAFTS_NAMESPACE = `drafts`
+  const workspaceNamespace = ref(DRAFTS_NAMESPACE)
+
+  function workspaceKey(namespace: string, name: string) {
+    return addPrefix(`${namespace}__${name}`)
+  }
+
+  function parseStoredJson<T>(raw: string | null, fallback: T): T {
+    if (!raw) {
+      return fallback
+    }
+    try {
+      return JSON.parse(raw) as T
+    }
+    catch {
+      return fallback
+    }
+  }
+
+  function parseStoredId(raw: string | null): string {
+    if (!raw) {
+      return ``
+    }
+    try {
+      const parsed = JSON.parse(raw)
+      return typeof parsed === `string` ? parsed : raw
+    }
+    catch {
+      return raw
+    }
+  }
+
+  function revivePost(post: any): Post {
+    return {
+      ...post,
+      content: post.content ?? ``,
+      history: Array.isArray(post.history) ? post.history : [],
+      createDatetime: post.createDatetime ? new Date(post.createDatetime) : new Date(),
+      updateDatetime: post.updateDatetime ? new Date(post.updateDatetime) : new Date(),
+    }
+  }
+
+  // Defensive repair for workspace trees: every node must be reachable from
+  // the root and only folders can be parents.
+  function sanitizeLoadedPosts(input: Post[]): Post[] {
+    const result = input.filter(post => post && post.id).map(post => ({ ...post }))
+    const byId = new Map(result.map(post => [post.id, post]))
+
+    const resolveValidFolderParent = (parentId: string | null | undefined, selfId: string): string | null => {
+      let cursor = parentId ?? null
+      const visited = new Set<string>([selfId])
+      while (cursor) {
+        if (visited.has(cursor)) {
+          return null
+        }
+        visited.add(cursor)
+        const parent = byId.get(cursor)
+        if (!parent) {
+          return null
+        }
+        if (parent.isFolder) {
+          return parent.id
+        }
+        cursor = parent.parentId ?? null
+      }
+      return null
+    }
+
+    for (const post of result) {
+      post.parentId = resolveValidFolderParent(post.parentId, post.id)
+    }
+    for (const post of result) {
+      const visited = new Set<string>([post.id])
+      let cursor = post.parentId ?? null
+      while (cursor) {
+        if (visited.has(cursor)) {
+          post.parentId = null
+          break
+        }
+        visited.add(cursor)
+        cursor = byId.get(cursor)?.parentId ?? null
+      }
+    }
+
+    const pathCache = new Map<string, string>()
+    const computePath = (post: Post): string => {
+      const cached = pathCache.get(post.id)
+      if (cached) {
+        return cached
+      }
+      const parent = post.parentId ? byId.get(post.parentId) : null
+      const path = parent ? `${computePath(parent)}/${post.title}` : post.title
+      pathCache.set(post.id, path)
+      return path
+    }
+    for (const post of result) {
+      post.path = computePath(post)
+    }
+
+    return result
+  }
+
+  function createStarterPost(): Post {
+    return {
       id: uuid(),
       title: `Markdown语法`,
       content: DEFAULT_CONTENT,
-      path: 'Markdown语法',
+      path: `Markdown语法`,
       history: [
         { datetime: new Date().toLocaleString(`zh-cn`), content: DEFAULT_CONTENT },
       ],
       createDatetime: new Date(),
       updateDatetime: new Date(),
-    },
-  ])
+    }
+  }
 
-  // currentPostId 先存空串
-  const currentPostId = useStorage(addPrefix(`current_post_id`), ``)
+  function readNamespaceSnapshot(namespace: string): WorkspaceSnapshot {
+    const storedPosts = parseStoredJson<any[]>(localStorage.getItem(workspaceKey(namespace, `posts`)), [])
+    const recents = parseStoredJson<RecentItem[]>(localStorage.getItem(workspaceKey(namespace, `recent_posts`)), [])
+    return {
+      posts: Array.isArray(storedPosts) ? storedPosts.map(revivePost) : [],
+      currentPostId: parseStoredId(localStorage.getItem(workspaceKey(namespace, `current_post_id`))),
+      recentPosts: Array.isArray(recents) ? recents : [],
+    }
+  }
+
+  function writeNamespaceSnapshot(namespace: string, snapshot: WorkspaceSnapshot) {
+    localStorage.setItem(workspaceKey(namespace, `posts`), JSON.stringify(snapshot.posts))
+    localStorage.setItem(workspaceKey(namespace, `current_post_id`), snapshot.currentPostId)
+    localStorage.setItem(workspaceKey(namespace, `recent_posts`), JSON.stringify(snapshot.recentPosts))
+  }
+
+  function pickValidCurrentId(list: Post[], preferred?: string | null): string {
+    if (preferred) {
+      const preferredPost = list.find(post => post.id === preferred)
+      if (preferredPost) {
+        if (!preferredPost.isFolder) {
+          return preferredPost.id
+        }
+        // A folder should never be the active editor document.
+        const childPage = list.find(post => !post.isFolder && post.parentId === preferredPost.id)
+        if (childPage) {
+          return childPage.id
+        }
+      }
+    }
+    return list.find(post => !post.isFolder)?.id ?? list[0]?.id ?? ``
+  }
+
+  const posts = ref<Post[]>([])
+  const currentPostId = ref<string>(``)
+  const recentPosts = ref<RecentItem[]>([])
+
+  let isHydratingWorkspace = false
+  let hasLoadedWorkspace = false
+  let persistTimer: ReturnType<typeof setTimeout> | null = null
+  const historyMap = new Map()
+
+  const getPostById = (id: string) => posts.value.find(p => p.id === id)
+
+  const getPostPath = (title: string, parentId: string | null = null) => {
+    const paths: string[] = [title]
+
+    let currentParentId = parentId
+
+    while (currentParentId) {
+      const parent = getPostById(currentParentId)
+
+      if (!parent) {
+        break
+      }
+
+      paths.unshift(parent.title)
+      currentParentId = parent.parentId ?? null
+    }
+
+    return paths.join(`/`)
+  }
+
+  function persistWorkspace() {
+    if (persistTimer) {
+      clearTimeout(persistTimer)
+      persistTimer = null
+    }
+    if (!hasLoadedWorkspace) {
+      return
+    }
+    writeNamespaceSnapshot(workspaceNamespace.value, {
+      posts: posts.value,
+      currentPostId: currentPostId.value,
+      recentPosts: recentPosts.value,
+    })
+  }
+
+  function schedulePersistWorkspace() {
+    if (isHydratingWorkspace) {
+      return
+    }
+    if (persistTimer) {
+      clearTimeout(persistTimer)
+    }
+    persistTimer = setTimeout(() => {
+      persistWorkspace()
+    }, 120)
+  }
+
+  function refreshEditorFromCurrentPost() {
+    const post = getPostById(currentPostId.value)
+    if (!post || !editor.value) {
+      return
+    }
+    const rawEditor = toRaw(editor.value)
+    rawEditor.setValue(post.content)
+    rawEditor.clearHistory?.()
+  }
+
+  function loadWorkspace(namespace: string, options: { seedDrafts?: boolean } = {}) {
+    if (!isHydratingWorkspace && hasLoadedWorkspace) {
+      persistWorkspace()
+    }
+    isHydratingWorkspace = true
+    workspaceNamespace.value = namespace
+    const snapshot = readNamespaceSnapshot(namespace)
+    let nextPosts = sanitizeLoadedPosts(snapshot.posts)
+    if (options.seedDrafts && namespace === DRAFTS_NAMESPACE && nextPosts.length === 0) {
+      nextPosts = [createStarterPost()]
+    }
+    posts.value = nextPosts
+    currentPostId.value = pickValidCurrentId(nextPosts, snapshot.currentPostId)
+    const postIds = new Set(nextPosts.map(post => post.id))
+    recentPosts.value = snapshot.recentPosts.filter(item => postIds.has(item.id))
+    historyMap.clear()
+    isHydratingWorkspace = false
+    hasLoadedWorkspace = true
+    persistWorkspace()
+    refreshEditorFromCurrentPost()
+  }
+
+  function replaceWorkspacePosts(nextPosts: Post[], preferredId?: string | null) {
+    isHydratingWorkspace = true
+    const previousId = currentPostId.value
+    posts.value = nextPosts
+    currentPostId.value = pickValidCurrentId(nextPosts, preferredId ?? previousId)
+    const postIds = new Set(nextPosts.map(post => post.id))
+    recentPosts.value = recentPosts.value.filter(item => postIds.has(item.id))
+    isHydratingWorkspace = false
+    persistWorkspace()
+    refreshEditorFromCurrentPost()
+  }
 
   // 是否为移动端
   const isMobile = useStorage(`isMobile`, false)
@@ -266,48 +512,6 @@ export const useStore = defineStore(`store`, () => {
     window.removeEventListener(`resize`, handleResize)
   })
 
-  /** 获取 Post */
-  const getPostById = (id: string) => posts.value.find(p => p.id === id)
-
-  /** 获取 Post Path */
-  const getPostPath = (title: string, parentId: string | null = null) => {
-    const paths: string[] = [title]
-
-    let currentParentId = parentId
-
-    while (currentParentId) {
-      const parent = getPostById(currentParentId)
-
-      if (!parent) {
-        break
-      }
-
-      paths.unshift(parent.title)
-      currentParentId = parent.parentId ?? null
-    }
-
-    return paths.join('/')
-  }
-
-  // 在补齐 id 后，若 currentPostId 无效 ➜ 自动指向第一篇
-  onBeforeMount(() => {
-    posts.value = posts.value.map((post, index) => {
-      const now = Date.now()
-      return {
-        ...post,
-        id: post.id ?? uuid(),
-        path: post.path ?? getPostPath(post.title, post.parentId),
-        createDatetime: post.createDatetime ?? new Date(now + index),
-        updateDatetime: post.updateDatetime ?? new Date(now + index),
-      }
-    })
-
-    // 兼容：如果本地没有 currentPostId，或指向的文章已不存在
-    if (!currentPostId.value || !posts.value.some(p => p.id === currentPostId.value)) {
-      currentPostId.value = posts.value[0]?.id ?? ``
-    }
-  })
-
   /** 根据 id 找索引 */
   const findIndexById = (id: string) => posts.value.findIndex(p => p.id === id)
 
@@ -323,77 +527,140 @@ export const useStore = defineStore(`store`, () => {
   /********************************
    * CRUD
    ********************************/
+  function refreshSubtreePaths(id: string) {
+    const node = getPostById(id)
+    if (!node) {
+      return
+    }
+    node.path = getPostPath(node.title, node.parentId ?? null)
+    for (const child of posts.value.filter(post => post.parentId === id)) {
+      refreshSubtreePaths(child.id)
+    }
+  }
+
+  function normalizeParentId(parentId: string | null): string | null {
+    if (!parentId) {
+      return null
+    }
+    const parent = getPostById(parentId)
+    if (!parent || !parent.isFolder) {
+      return null
+    }
+    return parent.id
+  }
+
   const addPost = (title: string, parentId: string | null = null) => {
+    const normalizedParentId = normalizeParentId(parentId)
     const newPost: Post = {
       id: uuid(),
       title,
       content: `# ${title}`,
-      path: getPostPath(title, parentId),
+      path: getPostPath(title, normalizedParentId),
       history: [
         { datetime: new Date().toLocaleString(`zh-cn`), content: `# ${title}` },
       ],
       createDatetime: new Date(),
       updateDatetime: new Date(),
-      parentId,
+      parentId: normalizedParentId,
+      isFolder: false,
+      vaultId: null,
+      filePath: null,
     }
     posts.value.push(newPost)
     currentPostId.value = newPost.id
+    return newPost
   }
 
-  const addLocalPost = (title: string, content: string, parentId: string | null = null, isFolder: boolean = false, localFile: string | null = null, nodePath: string | null = null) => {
+  const addFolder = (title: string, parentId: string | null = null) => {
+    const normalizedParentId = normalizeParentId(parentId)
     const newPost: Post = {
       id: uuid(),
       title,
-      content,
-      path: getPostPath(title, parentId),
-      history: [
-        { datetime: new Date().toLocaleString(`zh-cn`), content },
-      ],
+      content: ``,
+      path: getPostPath(title, normalizedParentId),
+      history: [],
       createDatetime: new Date(),
       updateDatetime: new Date(),
-      parentId,
-      isFolder,
-      localFile,
-      nodePath,
+      parentId: normalizedParentId,
+      isFolder: true,
+      vaultId: null,
+      filePath: null,
     }
     posts.value.push(newPost)
-    currentPostId.value = newPost.id
+    return newPost
   }
 
-  // 同步文件到文章
   const syncFileToPost = (id: string, content: string) => {
     const post = getPostById(id)
-    if (post)
-      post.content = content
-    editor.value && toRaw(editor.value).setValue(content)
+    if (!post || post.isFolder) {
+      return
+    }
+    post.content = content
+    if (currentPostId.value === id && editor.value) {
+      toRaw(editor.value).setValue(content)
+    }
   }
 
   const renamePost = (id: string, title: string) => {
     const post = getPostById(id)
-    if (post)
-      post.title = title
+    if (!post) {
+      return
+    }
+    post.title = title
+    post.updateDatetime = new Date()
+    refreshSubtreePaths(id)
+  }
+
+  function getDescendantIds(id: string): string[] {
+    const result: string[] = []
+    for (const child of posts.value.filter(post => post.parentId === id)) {
+      result.push(child.id, ...getDescendantIds(child.id))
+    }
+    return result
   }
 
   const delPost = (id: string) => {
     const idx = findIndexById(id)
-    if (idx === -1)
+    if (idx === -1) {
       return
-    posts.value.splice(idx, 1)
-    currentPostId.value = posts.value[Math.min(idx, posts.value.length - 1)]?.id ?? ``
+    }
+    const deleteIds = new Set([id, ...getDescendantIds(id)])
+    const remaining = posts.value.filter(post => !deleteIds.has(post.id))
+    posts.value = remaining
+    if (deleteIds.has(currentPostId.value)) {
+      currentPostId.value = pickValidCurrentId(
+        remaining,
+        remaining[Math.min(idx, remaining.length - 1)]?.id,
+      )
+    }
+    recentPosts.value = recentPosts.value.filter(item => !deleteIds.has(item.id))
   }
 
   const updatePostParentId = (postId: string, parentId: string | null) => {
     const post = getPostById(postId)
-    if (post) {
-      post.parentId = parentId
-      post.path = getPostPath(post.title, parentId)
-      post.updateDatetime = new Date()
+    if (!post) {
+      return
     }
+    const normalizedParentId = normalizeParentId(parentId)
+    if (normalizedParentId === postId) {
+      return
+    }
+    // Prevent moving a folder into itself or one of its descendants.
+    let cursor: string | null | undefined = normalizedParentId
+    while (cursor) {
+      if (cursor === postId) {
+        return
+      }
+      cursor = getPostById(cursor)?.parentId ?? null
+    }
+    post.parentId = normalizedParentId
+    post.updateDatetime = new Date()
+    refreshSubtreePaths(postId)
   }
 
   const updatePostContent = (id: string, content: string) => {
     const post = getPostById(id)
-    if (post) {
+    if (post && !post.isFolder) {
       post.content = content
       post.updateDatetime = new Date()
     }
@@ -423,17 +690,18 @@ export const useStore = defineStore(`store`, () => {
   /********************************
    * 同步编辑器内容
    ********************************/
-  const historyMap = new Map()
-
   const openedCommandPalette = ref(false)
-  const recentPosts = useStorage<RecentItem[]>('recentPosts', [])
   const MAX_RECENT = 10
+
+  watch([posts, currentPostId, recentPosts], () => {
+    schedulePersistWorkspace()
+  }, { deep: true })
 
   watch(currentPostId, (newId, oldId) => {
     const oldPost = oldId ? getPostById(oldId) : undefined
     const newPost = getPostById(newId)
 
-    if (!newPost)
+    if (!newPost || newPost.isFolder)
       return
 
     // ===== recent posts =====
@@ -474,10 +742,11 @@ export const useStore = defineStore(`store`, () => {
     // 迁移阶段，兼容之前的方案
     if (editorContent.value !== DEFAULT_CONTENT) {
       const post = getPostById(currentPostId.value)
-      if (post)
+      if (post && !post.isFolder)
         post.content = editorContent.value
       editorContent.value = DEFAULT_CONTENT
     }
+    window.addEventListener(`beforeunload`, persistWorkspace)
   })
 
   // 格式化文档
@@ -666,10 +935,16 @@ export const useStore = defineStore(`store`, () => {
     editorRefresh()
   }
   // 初始化 CSS 编辑器
-  onMounted(() => {
+  function initCssEditor() {
+    if (cssEditor.value) {
+      return
+    }
     const cssEditorDom = document.querySelector<HTMLTextAreaElement>(
       `#cssEditor`,
-    )!
+    )
+    if (!cssEditorDom) {
+      return
+    }
     cssEditorDom.value = getCurrentTab().content
     const theme = isDark.value ? `darcula` : `xq-light`
     cssEditor.value = markRaw(
@@ -706,6 +981,10 @@ export const useStore = defineStore(`store`, () => {
       updateCss()
       getCurrentTab().content = cssEditor.value!.getValue()
     })
+  }
+
+  onMounted(() => {
+    initCssEditor()
   })
 
   watch(isDark, () => {
@@ -911,10 +1190,6 @@ export const useStore = defineStore(`store`, () => {
 
   const svgBackgroundlessChanged = withAfterRefresh(() => {
     toggleSvgBackgroundless()
-  })
-
-  const autoSyncChanged = withAfterRefresh(() => {
-    toggleAutoSync()
   })
 
   const aiToolboxChanged = withAfterRefresh(() => {
@@ -1133,9 +1408,6 @@ export const useStore = defineStore(`store`, () => {
     isSvgBackgroundless,
     svgBackgroundlessChanged,
 
-    isAutoSync,
-    autoSyncChanged,
-
     exportPdfDialogVisible,
     exportHTMLDialogVisible,
 
@@ -1145,6 +1417,7 @@ export const useStore = defineStore(`store`, () => {
     output,
     editor,
     cssEditor,
+    initCssEditor,
     theme,
     fontFamily,
     fontSize,
@@ -1204,15 +1477,24 @@ export const useStore = defineStore(`store`, () => {
     currentPostId,
     currentPostIndex,
     getPostById,
+    getPostPath,
     addPost,
-    addLocalPost,
+    addFolder,
     syncFileToPost,
     renamePost,
     delPost,
+    workspaceNamespace,
+    loadWorkspace,
+    replaceWorkspacePosts,
+    persistWorkspace,
+    readNamespaceSnapshot,
+    writeNamespaceSnapshot,
+    refreshSubtreePaths,
+    getDescendantIds,
     isOpenLeftSlider,
     isOpenPostSlider,
-    isOpenFolderPanel,
     isOpenTocSlider,
+    toggleLeftPanelMode,
     isOpenRightSlider,
     skipOnboarding,
 
@@ -1323,7 +1605,6 @@ export function getAllStoreStates() {
     pdfLib: store.pdfLib,
     isSvgCompatibility: store.isSvgCompatibility,
     isSvgBackgroundless: store.isSvgBackgroundless,
-    isAutoSync: store.isAutoSync,
     isOpenRightSlider: store.isOpenRightSlider,
     isOpenLeftSlider: store.isOpenLeftSlider,
     isOpenPostSlider: store.isOpenPostSlider,

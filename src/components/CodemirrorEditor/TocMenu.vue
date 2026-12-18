@@ -6,20 +6,7 @@ const store = useStore()
 
 <template>
   <MenubarMenu>
-    <MenubarTrigger
-      @click="
-        () => {
-          if (store.isOpenTocSlider) {
-            store.isOpenTocSlider = false
-            store.isOpenPostSlider = true
-          }
-          else {
-            store.isOpenTocSlider = true
-            store.isOpenPostSlider = false
-          }
-        }
-      "
-    >
+    <MenubarTrigger @click="store.toggleLeftPanelMode()">
       <template v-if="store.isOpenLeftSlider && store.isOpenTocSlider">
         <TableOfContents class="mr-1 size-5" />
         文章大纲

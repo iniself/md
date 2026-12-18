@@ -1,58 +1,55 @@
 <script setup lang="ts">
-import { ArrowUpNarrowWide, ChevronsDownUp, ChevronsUpDown, FileSearch, PlusSquare, Regex, Replace, ReplaceAll, Search, X } from 'lucide-vue-next'
+import { ArrowUpNarrowWide, ChevronsDownUp, ChevronsUpDown, FileSearch, FolderPlus, PlusSquare, Regex, Replace, ReplaceAll, Search, X } from 'lucide-vue-next'
 import DiffViewer from '@/components/CodemirrorEditor/DiffViewer.vue'
 import { useCustomConfirmDialog } from '@/composables/useCustomConfirmDialog'
 import { useStore } from '@/stores'
 import type { Post } from '@/stores'
-import { useFolderSourceStore } from '@/stores/folderSource'
+import { useVaultStore } from '@/stores/vault'
 import { addPrefix } from '@/utils'
-import { runtime_folder_info } from '@/utils/IndexedDB'
 
 const props = defineProps({ triggerFocus: Boolean })
 
-const { confirm, dialog } = useCustomConfirmDialog()
+const { dialog } = useCustomConfirmDialog()
 
 const store = useStore()
-const folderSourceStore = useFolderSourceStore()
+const vaultStore = useVaultStore()
 
 /* ============ 新增内容 ============ */
 const parentId = ref<string | null>(null)
+const addMode = ref<'file' | 'folder'>(`file`)
 const isOpenAddDialog = ref(false)
 const addPostInputVal = ref(``)
+
 watch(isOpenAddDialog, (o) => {
   if (o) {
     addPostInputVal.value = ``
-    parentId.value = null
   }
 })
 
 watch(() => props.triggerFocus, () => {
   if (props.triggerFocus) {
-    doDiff()
+    void vaultStore.checkCurrentExternalChange()
   }
 })
 
-function openAddPostDialog(id: string) {
+function openAddDialog(targetParentId: string | null = null, mode: 'file' | 'folder' = `file`) {
+  parentId.value = targetParentId
+  addMode.value = mode
+  addPostInputVal.value = ``
   isOpenAddDialog.value = true
-  nextTick(() => {
-    parentId.value = id
-  })
 }
 
-function addPost() {
-  if (!addPostInputVal.value.trim())
-    return toast.error(`内容标题不可为空`)
-  for (const post of store.posts) {
-    // eslint-disable-next-line eqeqeq
-    if (post.title === addPostInputVal.value.trim() && post.parentId == parentId.value) {
-      return toast.error(`内容标题已在`)
-    }
+async function addPost() {
+  const value = addPostInputVal.value.trim()
+  if (!value) {
+    return toast.error(addMode.value === `folder` ? `文件夹名称不可为空` : `文件名不可为空`)
   }
-  store.addPost(addPostInputVal.value.trim(), parentId.value)
-  isOpenAddDialog.value = false
-  folderSourceStore.currentFolderId = null
-  folderSourceStore.currentFilePath = null
-  toast.success(`内容新增成功`)
+  const created = addMode.value === `folder`
+    ? await vaultStore.createFolder(value, parentId.value)
+    : await vaultStore.createFile(value, parentId.value)
+  if (created) {
+    isOpenAddDialog.value = false
+  }
 }
 
 /* ============ 重命名 / 删除 / 历史 对象 ============ */
@@ -65,46 +62,46 @@ function startRenamePost(id: string) {
   renamePostInputVal.value = store.getPostById(id)!.title
   isOpenEditDialog.value = true
 }
-function renamePost() {
+
+async function renamePost() {
   if (!renamePostInputVal.value.trim()) {
-    return toast.error(`内容标题不可为空`)
+    return toast.error(`名称不可为空`)
   }
-
-  if (
-    store.posts.some(
-      post => post.title === renamePostInputVal.value.trim() && post.id !== editId.value,
-    )
-  ) {
-    return toast.error(`内容标题已存在`)
+  if (!editId.value) {
+    return
   }
-
-  if (renamePostInputVal.value === store.getPostById(editId.value!)?.title) {
+  if (renamePostInputVal.value.trim() === store.getPostById(editId.value)?.title) {
     isOpenEditDialog.value = false
     return
   }
-
-  store.renamePost(editId.value!, renamePostInputVal.value.trim())
-  toast.success(`内容重命名成功`)
-  isOpenEditDialog.value = false
+  const ok = await vaultStore.renameNode(editId.value, renamePostInputVal.value.trim())
+  if (ok) {
+    isOpenEditDialog.value = false
+  }
 }
 
 const delId = ref<string | null>(null)
 const isOpenDelPostConfirmDialog = ref(false)
 
 const delConfirmText = computed(() => {
-  const title = store.getPostById(delId.value || ``)?.title ?? ``
+  const target = store.getPostById(delId.value || ``)
+  const title = target?.title ?? ``
   const short = title.length > 20 ? `${title.slice(0, 20)}…` : title
-  return `此操作将删除「${short}」，是否继续？`
+  const suffix = target?.vaultId ? `此操作会同时删除磁盘上的对应文件或文件夹「${short}」，是否继续？` : `此操作将删除「${short}」，是否继续？`
+  return suffix
 })
 
 function startDelPost(id: string) {
   delId.value = id
   isOpenDelPostConfirmDialog.value = true
 }
-function delPost() {
-  store.delPost(delId.value!)
+
+async function delPost() {
+  if (!delId.value) {
+    return
+  }
+  await vaultStore.deleteNode(delId.value)
   isOpenDelPostConfirmDialog.value = false
-  toast.success(`内容删除成功`)
 }
 
 /* ============ 历史记录 ============ */
@@ -232,7 +229,7 @@ const searchResults = computed(() => {
   if (!regex)
     return []
   return store.posts
-    .filter(post => regex.test(post.title) || regex.test(post.content))
+    .filter(post => !post.isFolder && (regex.test(post.title) || regex.test(post.content)))
     .map((post) => {
       const snippet = getContentSnippet(post.content, searchQuery.value.trim())
       return {
@@ -243,8 +240,8 @@ const searchResults = computed(() => {
     })
 })
 
-function openCurrentPostFromGlobalSearch(postId: string) {
-  store.currentPostId = postId
+async function openCurrentPostFromGlobalSearch(postId: string) {
+  await handleSelectPost(postId)
   openedFromGlobalSearch.value = true
 }
 
@@ -256,7 +253,7 @@ const totalMatches = computed(() => {
   if (!regex)
     return 0
   let count = 0
-  store.posts.forEach((post) => {
+  store.posts.filter(post => !post.isFolder).forEach((post) => {
     const titleMatches = (post.title.match(regex) || []).length
     regex.lastIndex = 0
     const contentMatches = (post.content.match(regex) || []).length
@@ -273,31 +270,32 @@ function replaceInText(text: string, search: string, replace: string): string {
   return text.replace(regex, replace)
 }
 
-function replaceFirst() {
+async function replaceFirst() {
   const q = searchQuery.value.trim()
   if (!q)
     return
   const regex = getSearchRegex(q)
   if (!regex)
     return
-  for (const post of store.posts) {
+  for (const post of store.posts.filter(item => !item.isFolder)) {
     regex.lastIndex = 0
     if (regex.test(post.title)) {
       regex.lastIndex = 0
-      store.renamePost(post.id, replaceInText(post.title, q, replaceQuery.value))
+      await vaultStore.renameNode(post.id, replaceInText(post.title, q, replaceQuery.value))
       toast.success(`已替换 1 处`)
       return
     }
     regex.lastIndex = 0
     if (regex.test(post.content)) {
       regex.lastIndex = 0
-      store.updatePostContent(post.id, replaceInText(post.content, q, replaceQuery.value))
+      const newContent = replaceInText(post.content, q, replaceQuery.value)
+      store.updatePostContent(post.id, newContent)
+      if (post.vaultId) {
+        await vaultStore.writePostContent(post, newContent)
+      }
       if (store.currentPostId === post.id && store.editor) {
         const ed = toRaw(store.editor)
-        ed.setValue(post.content)
-        // ed.dispatch({
-        //   changes: { from: 0, to: ed.state.doc.length, insert: post.content },
-        // })
+        ed.setValue(newContent)
       }
       toast.success(`已替换 1 处`)
       return
@@ -305,7 +303,7 @@ function replaceFirst() {
   }
 }
 
-function replaceAll() {
+async function replaceAll() {
   const q = searchQuery.value.trim()
   if (!q)
     return
@@ -313,27 +311,30 @@ function replaceAll() {
   if (!regex)
     return
   let count = 0
-  store.posts.forEach((post) => {
+  for (const post of store.posts.filter(item => !item.isFolder)) {
     regex.lastIndex = 0
     const titleMatches = (post.title.match(regex) || []).length
     regex.lastIndex = 0
     const contentMatches = (post.content.match(regex) || []).length
     if (titleMatches > 0) {
       regex.lastIndex = 0
-      store.renamePost(post.id, replaceInText(post.title, q, replaceQuery.value))
+      await vaultStore.renameNode(post.id, replaceInText(post.title, q, replaceQuery.value))
       count += titleMatches
     }
     if (contentMatches > 0) {
       regex.lastIndex = 0
       const newContent = replaceInText(post.content, q, replaceQuery.value)
       store.updatePostContent(post.id, newContent)
+      if (post.vaultId) {
+        await vaultStore.writePostContent(post, newContent)
+      }
       if (store.currentPostId === post.id && store.editor) {
         const ed = toRaw(store.editor)
         ed.setValue(newContent)
       }
       count += contentMatches
     }
-  })
+  }
   if (count > 0)
     toast.success(`已替换 ${count} 处`)
 }
@@ -365,38 +366,21 @@ const dragover = ref(false)
 const dragSourceId = ref<string | null>(null)
 const dropTargetId = ref<string | null>(null)
 
-function handleDrop(targetId: string | null) {
+async function handleDrop(targetId: string | null) {
   const sourceId = dragSourceId.value
+  dragSourceId.value = null
+  dropTargetId.value = null
   if (!sourceId) {
     return
   }
-
-  // 递归检索 ID，是不是父文件拖拽到了子文件上面
-  const isParent = (id: string | null | undefined) => {
-    if (!id) {
-      return false
-    }
-
-    const post = store.getPostById(id)
-    if (!post) {
-      return false
-    }
-
-    if (post.parentId === sourceId) {
-      return true
-    }
-
-    return isParent(post.parentId)
+  const target = targetId ? store.getPostById(targetId) : null
+  if (targetId && (!target || !target.isFolder)) {
+    toast.error(`只能移动到文件夹下`)
+    return
   }
-
-  if (isParent(targetId)) {
-    toast.error(`不能将内容拖拽到其子内容下面`)
+  if (sourceId !== targetId) {
+    await vaultStore.moveNode(sourceId, target?.id ?? null)
   }
-  else if (sourceId !== targetId) {
-    store.updatePostParentId(sourceId, targetId || null)
-  }
-
-  dragSourceId.value = null
 }
 
 function handleDragOver(e: DragEvent) {
@@ -422,46 +406,22 @@ function openDetailDialog(post: Post) {
   detailAboutPostID.value = post.id
   detailAboutPostType.value = post.isFolder ? `文件夹` : `文件`
   detailAboutPostPath.value = post.path
-  detailAboutPostLocalNodePath.value = post.nodePath ? post.nodePath : `无本地文件`
+  detailAboutPostLocalNodePath.value = post.filePath
+    ? `${post.vaultId ? '仓库文件' : '草稿'}：${post.filePath}`
+    : `无本地文件`
 }
 
 /* ============ 文件需要同步 ============ */
-const isNeedSyncDialog = ref(false)
-const diffContent = ref(``)
-function handleSyncFromFile() {
-  folderSourceStore.startSyncFileToPost = true
-  isNeedSyncDialog.value = false
-}
-
-function handleSaveToFile() {
-  folderSourceStore.startSavePostToFile = true
-  isNeedSyncDialog.value = false
-}
+const conflictDialogOpen = computed({
+  get: () => !!vaultStore.conflict,
+  set: (open) => {
+    if (!open) {
+      vaultStore.clearConflict()
+    }
+  },
+})
 
 const onboardingByStart = ref(true)
-watch(onboardingByStart, async (newVal) => {
-  if (!newVal) {
-    const post = store.posts.find(post => post.id === store.currentPostId) || null
-    if (post && post.localFile && !post.isFolder) {
-      const folder = await runtime_folder_info.get(post.localFile)
-      if (folder) {
-        confirm({
-          title: `本地文件`,
-          description: `当前内容已与本地文件同步。如有差异将会提示。`,
-          cancelText: `知道了！`,
-          dialogType: `alert`,
-        })
-      }
-      else {
-        // 没有历史 Handle，需要重新打开文件夹获取
-        toast.error(`丢失文件权限，内容不再与文件同步`)
-        post.localFile = null
-      }
-    }
-  }
-}, {
-  immediate: true,
-})
 
 function keyHandler(e: KeyboardEvent) {
   if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'o') {
@@ -477,75 +437,22 @@ onMounted(async () => {
   else {
     onboardingByStart.value = false
   }
-  document.addEventListener('keydown', keyHandler)
+  document.addEventListener(`keydown`, keyHandler)
 })
 
-// 监控 post 内容改变并触发同步操作
-watch(
-  () => ({
-    id: store.posts[store.currentPostIndex]?.id,
-    content: store.posts[store.currentPostIndex]?.content,
-  }),
-  (newVal, oldVal) => {
-    if (newVal.id === oldVal?.id) {
-      // 同一个 post，内容变了，才 sync
-      if (store.isAutoSync) {
-        if (newVal.content !== oldVal?.content) {
-          folderSourceStore.startSyncFileToPostWhenEdit = true
-        }
-      }
-    }
-  },
-  { deep: false },
-)
-
-const diffDone = ref(false)
-
-async function doDiff() {
-  if (diffDone.value) {
+async function handleSelectPost(postId: string) {
+  const post = store.getPostById(postId)
+  if (!post) {
     return
   }
-  folderSourceStore.clearSync = true
-  const post = store.posts.find(post => post.id === store.currentPostId) || null
-
-  if (post && post.localFile && post.nodePath && !post.isFolder) {
-    folderSourceStore.currentFolderId = post.localFile
-    folderSourceStore.currentFilePath = post.nodePath
-    const currentRuntimeFolder = await folderSourceStore.setCurrentRuntimeFolder()
-    if (currentRuntimeFolder === -1) {
-      toast.error(`丢失文件权限，内容不再与文件同步`)
-      post.localFile = null
-    }
-    else if (currentRuntimeFolder === 1) {
-      const needSync = await folderSourceStore.diffPostAndPFile(post)
-      if (needSync.code === 1) {
-        isNeedSyncDialog.value = true
-        if (needSync.diffContent) {
-          diffContent.value = needSync.diffContent
-        }
-      }
-      else if (needSync.code === -1) {
-        post.localFile = null
-      }
-    }
+  if (post.isFolder) {
+    post.collapsed = !post.collapsed
+    return
   }
-  else {
-    folderSourceStore.currentFolderId = null
-    folderSourceStore.currentFilePath = null
-  }
-  diffDone.value = true
-}
-
-async function handleSelectPost(postId: string) {
-  // 点击 post 时要执行的逻辑
-  // 1. 检查权限
-  // 2. 是否需要同步
   openedFromGlobalSearch.value = false
   store.currentPostId = postId
-  folderSourceStore.clearSync = true
-  diffDone.value = false
-  await doDiff()
-  diffDone.value = true
+  await nextTick()
+  await vaultStore.checkCurrentExternalChange()
 }
 </script>
 
@@ -571,26 +478,39 @@ async function handleSelectPost(postId: string) {
     >
       <!-- 顶部：新增 + 排序按钮 -->
       <div class="space-x-4 mb-2 flex flex-shrink-0 justify-center py-2">
-        <!-- 新增 -->
+        <!-- 新建文件 -->
+        <TooltipProvider :delay-duration="200">
+          <Tooltip>
+            <TooltipTrigger as-child>
+              <Button variant="ghost" size="xs" class="h-max p-1" @click="openAddDialog(null, 'file')">
+                <PlusSquare class="size-5" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">
+              新建文件
+            </TooltipContent>
+          </Tooltip>
+        </TooltipProvider>
+        <!-- 新建文件夹 -->
+        <TooltipProvider :delay-duration="200">
+          <Tooltip>
+            <TooltipTrigger as-child>
+              <Button variant="ghost" size="xs" class="h-max p-1" @click="openAddDialog(null, 'folder')">
+                <FolderPlus class="size-5" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">
+              新建文件夹
+            </TooltipContent>
+          </Tooltip>
+        </TooltipProvider>
         <Dialog v-model:open="isOpenAddDialog">
-          <DialogTrigger>
-            <TooltipProvider :delay-duration="200">
-              <Tooltip>
-                <TooltipTrigger as-child>
-                  <Button variant="ghost" size="xs" class="h-max p-1">
-                    <PlusSquare class="size-5" />
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent side="bottom">
-                  新增内容
-                </TooltipContent>
-              </Tooltip>
-            </TooltipProvider>
-          </DialogTrigger>
           <DialogContent>
             <DialogHeader>
-              <DialogTitle>新增内容</DialogTitle>
-              <DialogDescription>请输入内容名称</DialogDescription>
+              <DialogTitle>{{ addMode === 'folder' ? '新建文件夹' : '新建文件' }}</DialogTitle>
+              <DialogDescription>
+                {{ addMode === 'folder' ? '文件夹会在仓库中创建为真实目录' : '名称会自动补全 .md 扩展名' }}
+              </DialogDescription>
             </DialogHeader>
             <Input v-model="addPostInputVal" @keyup.enter="addPost" />
             <DialogFooter>
@@ -812,7 +732,7 @@ async function handleSelectPost(postId: string) {
           :set-drag-source-id="(id: string | null) => (dragSourceId = id)"
           :handle-drop="handleDrop"
           :handle-drag-end="handleDragEnd"
-          :open-add-post-dialog="openAddPostDialog"
+          :open-add-dialog="openAddDialog"
           @select-post="handleSelectPost"
         />
       </div>
@@ -956,7 +876,7 @@ async function handleSelectPost(postId: string) {
       </Dialog>
     </nav>
   </div>
-  <Dialog v-model:open="isNeedSyncDialog">
+  <Dialog v-model:open="conflictDialogOpen">
     <DialogContent class="max-h-[80vh] max-w-[80vw] w-full overflow-auto">
       <DialogHeader>
         <DialogTitle>注意！</DialogTitle>
@@ -964,14 +884,15 @@ async function handleSelectPost(postId: string) {
       </DialogHeader>
       <div class="overflow-auto">
         <DiffViewer
-          :diff-content="diffContent"
+          v-if="vaultStore.conflict"
+          :diff-content="vaultStore.conflict.diffContent"
         />
       </div>
       <DialogFooter>
-        <Button variant="default" @click="handleSyncFromFile">
+        <Button variant="default" @click="vaultStore.acceptDiskVersion()">
           从文件同步
         </Button>
-        <Button variant="destructive" @click="handleSaveToFile">
+        <Button variant="destructive" @click="vaultStore.keepLocalVersion()">
           保存到文件
         </Button>
       </DialogFooter>

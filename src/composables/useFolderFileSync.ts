@@ -1,253 +1,98 @@
 import { useStore } from '@/stores'
-import type { Post } from '@/stores'
-import { useFolderSourceStore } from '@/stores/folderSource'
-import { splitPath } from '@/utils/index'
+import { useVaultStore } from '@/stores/vault'
+
+const AUTO_SAVE_DELAY = 800
 
 /**
- * 文件夹文件同步 Composable
- * 监听编辑器内容变化，实时同步到本地文件夹
+ * Vault files are the source of truth, so edits are written back to disk
+ * after a short debounce. Drafts remain browser-local only.
  */
 export function useFolderFileSync() {
   const store = useStore()
-  const folderStore = useFolderSourceStore()
+  const vaultStore = useVaultStore()
 
-  const {
-    currentFolderHandle,
-  } = storeToRefs(folderStore)
+  let timer: ReturnType<typeof setTimeout> | null = null
+  const pendingWrites = new Map<string, string>()
 
-  const createRootFolder = (rootFolderName: string) => {
-    const rootFolder = store.posts.find(
-      post => post.isFolder && post.localFile === currentFolderHandle.value?.id,
-    )
-    if (rootFolder) {
-      return rootFolder.id
+  async function flushPendingWrite() {
+    if (timer) {
+      clearTimeout(timer)
+      timer = null
     }
-    else {
-      store.addLocalPost(rootFolderName, `本地文件夹：${rootFolderName}`, null, true, currentFolderHandle.value?.id, rootFolderName)
-      return store.currentPostId
+    const workspace = vaultStore.workspace
+    if (pendingWrites.size === 0 || workspace.kind !== `vault` || vaultStore.conflict) {
+      pendingWrites.clear()
+      return
     }
-  }
-
-  const createParentFolder = (parentFolder: string[]) => {
-    let parentID: string
-    let pathInfo: string
-
-    pathInfo = parentFolder[0]
-    parentID = createRootFolder(parentFolder.shift()!)
-
-    for (const folderName of parentFolder) {
-      const folder = store.posts.find(
-        post => post.isFolder && post.title === folderName,
-      )
-      if (folder) {
-        parentID = folder.id
+    const entries = [...pendingWrites.entries()]
+    pendingWrites.clear()
+    for (const [postId, content] of entries) {
+      const post = store.getPostById(postId)
+      if (!post || post.isFolder || !post.filePath || post.vaultId !== workspace.vaultId) {
+        continue
       }
-      else {
-        pathInfo = `${pathInfo}/${folderName}`
-        store.addLocalPost(folderName, `本地文件夹：${pathInfo}`, parentID, true, currentFolderHandle.value?.id, pathInfo)
-        parentID = store.currentPostId
-      }
+      await vaultStore.writePostContent(post, content)
     }
-    return parentID
   }
 
-  // 防抖定时器
-  let syncTimeoutId: ReturnType<typeof setTimeout> | null = null
-
-  // 同步延迟（毫秒）
-  const SYNC_DELAY = 1000
-
-  /**
-   * 设置当前文件路径
-   */
-  function setCurrentFilePath(filePath: string | null) {
-    folderStore.currentFilePath = filePath
-  }
-
-  /**
-   * 执行同步
-   */
-  async function syncPostToFile(filePath: string, content: string) {
-    if (!filePath) {
+  function scheduleWrite(postId: string, content: string) {
+    if (!vaultStore.isVaultWorkspace || vaultStore.conflict) {
       return
     }
-
-    try {
-      await folderStore.writeFile(filePath, content)
-      toast.success(`保存文件成功`)
+    pendingWrites.set(postId, content)
+    if (timer) {
+      clearTimeout(timer)
     }
-    catch (error: any) {
-      toast.error(`保存文件失败`)
-      console.error(`保存文件失败:`, error)
-    }
+    timer = setTimeout(() => {
+      void flushPendingWrite()
+    }, AUTO_SAVE_DELAY)
   }
 
-  async function savePostAsFile(post: Post) {
-    try {
-      const content = post.content || ``
-      if (folderStore.currentFilePath) {
-        await folderStore.writeFile(folderStore.currentFilePath, content)
-
-        // 创建对应的 post
-        const { parentFolder, filename } = splitPath(folderStore.currentFilePath, `/`)
-        const folderID: string = createParentFolder(parentFolder)
-
-        post.title = filename!
-        post.isFolder = false
-        post.localFile = folderStore.currentFolderId
-        post.parentId = folderID
-        post.nodePath = folderStore.currentFilePath
-
-        folderStore.showDialogWhenSaveAsFile = false
-
-        store.currentPostId = post.id
-        folderStore.savePostAsFileOk = true
-      }
-    }
-    catch (error: any) {
-      toast.error(`保存为文件失败`)
-      console.error(`保存文件失败:`, error)
-    }
-  }
-
-  async function syncPostToFileWhenEdit(filePath: string, content: string) {
-    if (!filePath) {
-      return
-    }
-
-    try {
-      await folderStore.writeFile(filePath, content)
-    }
-    catch (error: any) {
-      console.error(`保存文件失败:`, error)
-    }
-  }
-
-  async function syncFileToPost(filePath: string, postId: string) {
-    if (!filePath) {
-      return
-    }
-
-    try {
-      const fileContent = await folderStore.readFile(filePath)
-      store.syncFileToPost(postId, fileContent)
-      toast.success(`同步内容成功`)
-    }
-    catch (error: any) {
-      toast.error(`内容同步失败`)
-      console.error(`内容同步失败:`, error)
-    }
-  }
-
-  /**
-   * 防抖同步
-   */
-  // const currentPost = store.posts[store.currentPostIndex]
-  const currentPost = computed(() => {
-    return store.posts[store.currentPostIndex]
-  })
-
-  function debouncedSync() {
-    if (!folderStore.currentFilePath || !store.posts[store.currentPostIndex]) {
-      return
-    }
-    // 清除之前的定时器
-    if (syncTimeoutId) {
-      clearTimeout(syncTimeoutId)
-    }
-
-    // 设置新的定时器
-    syncTimeoutId = setTimeout(() => {
-      const content = currentPost?.value.content || ``
-      syncPostToFileWhenEdit(folderStore.currentFilePath!, content)
-    }, SYNC_DELAY)
-  }
-
-  /**
-   * 监听当前文章内容变化
-   */
   watch(
-    () => folderStore.startSyncFileToPostWhenEdit,
     () => {
-      if (folderStore.startSyncFileToPostWhenEdit) {
-        debouncedSync()
+      const post = store.getPostById(store.currentPostId)
+      return {
+        id: post?.id ?? ``,
+        isFolder: !!post?.isFolder,
+        content: post?.content ?? ``,
       }
-      folderStore.startSyncFileToPostWhenEdit = false
     },
-    { deep: false },
+    (val, oldVal) => {
+      if (!vaultStore.isVaultWorkspace || val.isFolder || !val.id) {
+        return
+      }
+      if (oldVal && val.id === oldVal.id && val.content !== oldVal.content) {
+        scheduleWrite(val.id, val.content)
+      }
+    },
   )
 
-  // 切换 Post 时发现 post 与 file 不同，所以需要同步到文件
   watch(
-    () => folderStore.startSavePostToFile,
+    () => store.posts.filter(post => !post.isFolder).length,
     () => {
-      if (folderStore.startSavePostToFile && folderStore.currentFilePath && currentPost.value.nodePath) {
-        const content = currentPost?.value.content || ``
-        syncPostToFile(folderStore.currentFilePath, content)
+      if (vaultStore.isDraftsWorkspace) {
+        vaultStore.updateDraftCount()
       }
-      else if (folderStore.startSavePostToFile && folderStore.currentFilePath === null && !currentPost.value.isFolder) {
-        // 另存为文件
-        store.isOpenFolderPanel = false
-        if (folderStore.currentFolderHandle) {
-          folderStore.currentFolderId = folderStore.currentFolderHandle.id
-          folderStore.loadFileTree(folderStore.currentFolderHandle.handle)
-          folderStore.showDialogWhenSaveAsFile = true
-        }
-        else {
-          folderStore.startSelectFolderWhenSaveAsFile = true
-        }
-      }
-      folderStore.startSavePostToFile = false
-    },
-    { deep: false },
-  )
-
-  watch(
-    () => folderStore.startSavePostAsFile,
-    async (newVal) => {
-      if (newVal) {
-        folderStore.startSavePostAsFile = false
-        await savePostAsFile(currentPost.value)
-      }
-    },
-    { deep: false },
-  )
-
-  watch(
-    () => folderStore.startSyncFileToPost,
-    () => {
-      if (folderStore.startSyncFileToPost && folderStore.currentFilePath) {
-        syncFileToPost(folderStore.currentFilePath, currentPost.value.id)
-      }
-      folderStore.startSyncFileToPost = false
-    },
-    { deep: false },
-  )
-
-  /**
-   * 当切换文件时，清理定时器
-   */
-  watch(
-    () => folderStore.clearSync,
-    (newPath, oldPath) => {
-      if (oldPath && newPath !== oldPath && syncTimeoutId && folderStore.clearSync) {
-        clearTimeout(syncTimeoutId)
-        syncTimeoutId = null
-      }
-      folderStore.clearSync = false
     },
   )
 
-  /**
-   * 清理
-   */
+  const removeSwitchHandler = vaultStore.onBeforeWorkspaceSwitch(flushPendingWrite)
+
+  const handleVisibilityChange = () => {
+    if (document.hidden) {
+      void flushPendingWrite()
+    }
+  }
+  document.addEventListener(`visibilitychange`, handleVisibilityChange)
+
   onBeforeUnmount(() => {
-    if (syncTimeoutId) {
-      clearTimeout(syncTimeoutId)
-    }
+    void flushPendingWrite()
+    removeSwitchHandler()
+    document.removeEventListener(`visibilitychange`, handleVisibilityChange)
   })
 
   return {
-    setCurrentFilePath,
+    flushPendingWrite,
+    setCurrentFilePath: (_filePath: string | null) => {},
   }
 }

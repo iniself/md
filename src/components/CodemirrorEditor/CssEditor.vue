@@ -5,6 +5,10 @@ import { useDisplayStore, useStore } from '@/stores'
 const store = useStore()
 const displayStore = useDisplayStore()
 
+onMounted(() => {
+  store.initCssEditor()
+})
+
 const isOpenEditDialog = ref(false)
 const editInputVal = ref(``)
 const tabHistory = ref([``, store.cssContentConfig.active])

@@ -1,19 +1,18 @@
 <script setup lang="ts">
-import { Download, FileCode, FileCog, FileText, FolderOpen, Image, Save, Upload } from 'lucide-vue-next'
+import { Download, FileCode, FileCog, FileText, Image, ListTree, Save, Upload } from 'lucide-vue-next'
 import { ref } from 'vue'
 import { ctrlSign, shiftSign } from '@/config/'
 import { useStore } from '@/stores'
-import { useFolderSourceStore } from '@/stores/folderSource'
+import { useVaultStore } from '@/stores/vault'
 
 const emit = defineEmits([`startCopy`, `endCopy`])
 
 const store = useStore()
-const folderSourceStore = useFolderSourceStore()
+const vaultStore = useVaultStore()
 
 const {
   isDark,
   isEditOnLeft,
-  isOpenFolderPanel,
   exportPdfDialogVisible,
   exportHTMLDialogVisible,
 } = storeToRefs(store)
@@ -36,23 +35,29 @@ const importMarkdownContent = useImportMarkdownContent()
       文件
     </MenubarTrigger>
     <MenubarContent align="start">
-      <!-- 本地文件夹 -->
-      <MenubarItem @click="isOpenFolderPanel = !isOpenFolderPanel">
-        <FolderOpen class="mr-2 size-4" />
-        本地文件夹
+      <MenubarItem @click="store.toggleLeftPanelMode()">
+        <ListTree class="mr-2 size-4" />
+        切换文件列表 / 文章大纲
         <MenubarShortcut>
           <kbd class="mx-1">{{ ctrlSign }}</kbd>
           <kbd class="mx-1">{{ shiftSign }}</kbd>
           <kbd class="mx-1">O</kbd>
         </MenubarShortcut>
       </MenubarItem>
-      <MenubarItem @click="folderSourceStore.startSavePostToFile = true">
+      <MenubarItem @click="vaultStore.saveCurrentPost()">
         <Save class="mr-2 size-4" />
-        保存到文件
+        {{ vaultStore.isDraftsWorkspace ? '保存到仓库...' : '保存到文件' }}
         <MenubarShortcut>
           <kbd class="mx-1">{{ ctrlSign }}</kbd>
           <kbd class="mx-1">S</kbd>
         </MenubarShortcut>
+      </MenubarItem>
+      <MenubarItem
+        v-if="vaultStore.isVaultWorkspace"
+        @click="vaultStore.saveAsDialogOpen = true"
+      >
+        <Save class="mr-2 size-4" />
+        另存为...
       </MenubarItem>
       <MenubarSeparator />
       <MenubarSub>

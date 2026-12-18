@@ -1,0 +1,1653 @@
+import { createTwoFilesPatch } from 'diff'
+import { v4 as uuid } from 'uuid'
+import { toast } from 'vue-sonner'
+import type { Post } from '@/stores'
+import { useStore } from '@/stores'
+import type {
+  VaultFileMeta,
+  VaultFsNode,
+  VaultRecord,
+  VaultStatus,
+  VaultSummary,
+  VaultWorkspace,
+  WorkspaceTreeNode,
+} from '@/types/vault'
+import { addPrefix } from '@/utils'
+import { deleteVaultRecord, getAllVaultRecords, putVaultRecord } from '@/utils/vaultDb'
+import {
+  createVaultDirectory,
+  ensureMarkdownExtension,
+  generateVaultId,
+  getMarkdownTitle,
+  joinVaultPath,
+  moveVaultPath,
+  normalizeVaultPath,
+  readVaultFile,
+  readVaultMeta,
+  removeVaultPath,
+  scanVaultTree,
+  splitVaultPath,
+  vaultPathExists,
+  writeVaultFile,
+  writeVaultMeta,
+} from '@/utils/vaultFs'
+import { migrateLegacyData } from '@/utils/vaultMigration'
+
+export interface VaultConflict {
+  postId: string
+  diffContent: string
+  diskContent: string
+}
+
+export type VaultGateState = `loading` | `onboarding` | `needs-permission` | `chooser` | `ready`
+
+const DRAFTS_NAMESPACE = `drafts`
+const ACTIVE_VAULT_KEY = addPrefix(`vault_active_id`)
+const IGNORED_NAME_CHARS = /[\\/:*?"<>|]/
+
+function vaultNamespace(id: string) {
+  return `vault__${id}`
+}
+
+function sanitizeNodeTitle(value: string): string {
+  return value.trim().replace(/\.md$/i, ``)
+}
+
+function validateNodeTitle(value: string): string | null {
+  const title = sanitizeNodeTitle(value)
+  if (!title) {
+    return `名称不能为空`
+  }
+  if (title === `.` || title === `..` || title.startsWith(`.`) || IGNORED_NAME_CHARS.test(title)) {
+    return `名称包含非法字符`
+  }
+  return null
+}
+
+function buildAliasedPosts(posts: Post[], aliases?: Map<string, string>): Post[] {
+  if (!aliases || aliases.size === 0) {
+    return posts
+  }
+  return posts.map((post) => {
+    if (!post.filePath) {
+      return post
+    }
+    let nextPath = post.filePath
+    for (const [from, to] of aliases) {
+      if (post.filePath === from) {
+        nextPath = to
+        break
+      }
+      if (post.filePath.startsWith(`${from}/`)) {
+        nextPath = `${to}${post.filePath.slice(from.length)}`
+        break
+      }
+    }
+    return nextPath === post.filePath ? post : { ...post, filePath: nextPath }
+  })
+}
+
+export const useVaultStore = defineStore(`vault`, () => {
+  const gate = ref<VaultGateState>(`loading`)
+  const workspace = ref<VaultWorkspace>({ kind: `drafts` })
+  const vaults = ref<VaultSummary[]>([])
+  const pendingVaultId = ref<string | null>(null)
+  const gateError = ref(``)
+  const isBusy = ref(false)
+  const saveAsDialogOpen = ref(false)
+  const saveDraftDialogOpen = ref(false)
+  const saveDraftDialogDraftId = ref<string | null>(null)
+  const conflict = ref<VaultConflict | null>(null)
+  const draftCount = ref(0)
+
+  const handles = new Map<string, FileSystemDirectoryHandle>()
+  const diskBaselines = new Map<string, string>()
+  const beforeSwitchHandlers = new Set<() => Promise<void> | void>()
+  let initPromise: Promise<void> | null = null
+
+  const isFileSystemAPISupported = computed(() => {
+    return typeof window !== `undefined` && `showDirectoryPicker` in window
+  })
+
+  const isVaultWorkspace = computed(() => workspace.value.kind === `vault`)
+  const isDraftsWorkspace = computed(() => workspace.value.kind === `drafts`)
+
+  const currentVault = computed<VaultSummary | null>(() => {
+    if (workspace.value.kind !== `vault`) {
+      return null
+    }
+    const vaultId = workspace.value.vaultId
+    return vaults.value.find(vault => vault.id === vaultId) ?? null
+  })
+
+  const pendingVault = computed<VaultSummary | null>(() => {
+    if (!pendingVaultId.value) {
+      return null
+    }
+    return vaults.value.find(vault => vault.id === pendingVaultId.value) ?? null
+  })
+
+  const currentWorkspaceName = computed(() => {
+    if (workspace.value.kind === `drafts`) {
+      return `草稿区`
+    }
+    return currentVault.value?.name ?? `仓库`
+  })
+
+  const treeNodes = computed<WorkspaceTreeNode[]>(() => {
+    const store = useStore()
+    const build = (parentId: string | null): WorkspaceTreeNode[] => {
+      return store.posts
+        .filter(post => (post.parentId ?? null) === parentId)
+        .map((post) => {
+          const children = post.isFolder ? build(post.id) : undefined
+          const name = post.isFolder
+            ? post.title
+            : (post.title.toLowerCase().endsWith(`.md`) ? post.title : `${post.title}.md`)
+          return {
+            name,
+            path: post.filePath ?? post.path,
+            type: post.isFolder ? `directory` : `file`,
+            children,
+          } satisfies WorkspaceTreeNode
+        })
+        .sort((a, b) => {
+          if (a.type !== b.type) {
+            return a.type === `directory` ? -1 : 1
+          }
+          return a.name.localeCompare(b.name, `zh-CN`)
+        })
+    }
+    return build(null)
+  })
+
+  function getCurrentVaultHandle(): FileSystemDirectoryHandle | null {
+    if (workspace.value.kind !== `vault`) {
+      return null
+    }
+    return handles.get(workspace.value.vaultId) ?? null
+  }
+
+  function updateVaultStatus(id: string, status: VaultStatus) {
+    const target = vaults.value.find(vault => vault.id === id)
+    if (target) {
+      target.status = status
+    }
+  }
+
+  function updateDraftCount() {
+    const snapshot = readDraftsSnapshot()
+    draftCount.value = snapshot.posts.filter(post => !post.isFolder).length
+  }
+
+  function readDraftsSnapshot() {
+    const store = useStore()
+    if (workspace.value.kind === `drafts`) {
+      store.persistWorkspace()
+    }
+    return store.readNamespaceSnapshot(DRAFTS_NAMESPACE)
+  }
+
+  function onBeforeWorkspaceSwitch(handler: () => Promise<void> | void) {
+    beforeSwitchHandlers.add(handler)
+    return () => beforeSwitchHandlers.delete(handler)
+  }
+
+  async function flushBeforeSwitch() {
+    for (const handler of beforeSwitchHandlers) {
+      try {
+        await handler()
+      }
+      catch (error) {
+        console.error(`Failed to flush pending writes before switching workspace:`, error)
+      }
+    }
+  }
+
+  function getByPathMap(posts: Post[], aliases?: Map<string, string>) {
+    const map = new Map<string, Post>()
+    for (const post of buildAliasedPosts(posts, aliases)) {
+      if (!post.filePath) {
+        continue
+      }
+      map.set(`${post.isFolder ? `d` : `f`}:${post.filePath}`, post)
+    }
+    return map
+  }
+
+  async function buildVaultPosts(
+    handle: FileSystemDirectoryHandle,
+    vaultId: string,
+    existingPosts: Post[],
+    options: { aliases?: Map<string, string> } = {},
+  ): Promise<Post[]> {
+    const tree = await scanVaultTree(handle)
+    const existingMap = getByPathMap(existingPosts, options.aliases)
+    const result: Post[] = []
+    const now = Date.now()
+
+    // Keep baselines in sync with the disk content we just read.
+    for (const key of [...diskBaselines.keys()]) {
+      if (key.startsWith(`${vaultId}:`)) {
+        diskBaselines.delete(key)
+      }
+    }
+
+    const walk = async (nodes: VaultFsNode[], parentId: string | null): Promise<void> => {
+      for (const node of nodes) {
+        const isFolder = node.type === `directory`
+        const key = `${isFolder ? `d` : `f`}:${node.path}`
+        const existing = existingMap.get(key)
+        let title = isFolder ? node.name : getMarkdownTitle(node.name)
+        if (!isFolder && /\.md$/i.test(title)) {
+          title = getMarkdownTitle(title)
+        }
+        const parent = parentId ? result.find(post => post.id === parentId) : null
+        const path = parent ? `${parent.path}/${title}` : title
+
+        if (isFolder) {
+          const post: Post = {
+            id: existing?.id ?? uuid(),
+            title,
+            content: ``,
+            path,
+            history: existing?.history ?? [],
+            createDatetime: existing?.createDatetime ?? new Date(now),
+            updateDatetime: existing?.updateDatetime ?? new Date(now),
+            parentId,
+            isFolder: true,
+            vaultId,
+            filePath: node.path,
+            collapsed: existing?.collapsed ?? false,
+          }
+          result.push(post)
+          await walk(node.children ?? [], post.id)
+        }
+        else {
+          let content = ``
+          try {
+            content = await readVaultFile(handle, node.path)
+          }
+          catch (error) {
+            console.error(`Failed to read vault file: ${node.path}`, error)
+            continue
+          }
+          diskBaselines.set(`${vaultId}:${node.path}`, content)
+          result.push({
+            id: existing?.id ?? uuid(),
+            title,
+            content,
+            path,
+            history: existing?.history?.length
+              ? existing.history
+              : [{ datetime: new Date(now).toLocaleString(`zh-CN`), content }],
+            createDatetime: existing?.createDatetime ?? new Date(now),
+            updateDatetime: existing?.updateDatetime ?? new Date(now),
+            parentId,
+            isFolder: false,
+            vaultId,
+            filePath: node.path,
+          })
+        }
+      }
+    }
+
+    await walk(tree, null)
+    return result
+  }
+
+  async function checkHandleStatus(record: { handle: FileSystemDirectoryHandle }): Promise<VaultStatus> {
+    try {
+      const permission = await record.handle.queryPermission({ mode: `readwrite` })
+      if (permission === `granted`) {
+        return `ready`
+      }
+      return `needs-permission`
+    }
+    catch {
+      return `missing`
+    }
+  }
+
+  async function refreshVaultStatuses(records: VaultRecord[]) {
+    for (const record of records) {
+      const status = await checkHandleStatus(record)
+      updateVaultStatus(record.id, status)
+    }
+  }
+
+  async function ensureVaultHasDocument(handle: FileSystemDirectoryHandle, vaultId: string): Promise<void> {
+    const tree = await scanVaultTree(handle)
+    const hasMarkdown = (nodes: VaultFsNode[]): boolean => {
+      return nodes.some(node => node.type === `file` || (node.children ? hasMarkdown(node.children) : false))
+    }
+    if (hasMarkdown(tree)) {
+      return
+    }
+    await writeVaultFile(handle, `未命名.md`, `# 未命名\n`)
+    toast.info(`仓库中没有 Markdown 文件，已创建 未命名.md`)
+    console.info(`Initialized first markdown file for vault ${vaultId}`)
+  }
+
+  async function ensureVaultMetadata(record: VaultRecord) {
+    try {
+      const meta = await readVaultMeta(record.handle)
+      if (meta) {
+        return meta
+      }
+    }
+    catch (error) {
+      console.warn(`Failed to read vault metadata:`, error)
+    }
+    const meta: VaultFileMeta = {
+      schemaVersion: 1,
+      id: record.id,
+      name: record.name,
+      createdAt: record.createdAt,
+    }
+    try {
+      await writeVaultMeta(record.handle, meta)
+    }
+    catch (error) {
+      console.warn(`Failed to write vault metadata:`, error)
+    }
+    return meta
+  }
+
+  async function openVault(id: string, options: { fromGesture?: boolean, selectPath?: string | null } = {}): Promise<boolean> {
+    const summary = vaults.value.find(vault => vault.id === id)
+    const handle = handles.get(id)
+    if (!summary || !handle) {
+      gateError.value = `仓库记录不存在`
+      return false
+    }
+
+    try {
+      const status = await checkHandleStatus({ handle })
+      if (status === `missing`) {
+        updateVaultStatus(id, `missing`)
+        gateError.value = `仓库文件夹无法访问`
+        return false
+      }
+      if (status === `needs-permission`) {
+        if (!options.fromGesture) {
+          pendingVaultId.value = id
+          updateVaultStatus(id, `needs-permission`)
+          return false
+        }
+        const permission = await handle.requestPermission({ mode: `readwrite` })
+        if (permission !== `granted`) {
+          updateVaultStatus(id, `needs-permission`)
+          gateError.value = `未授予文件夹访问权限`
+          return false
+        }
+      }
+
+      const records = await getAllVaultRecords()
+      const record = records.find(item => item.id === id) ?? {
+        schemaVersion: 1,
+        id: summary.id,
+        name: summary.name,
+        createdAt: summary.createdAt,
+        lastOpenedAt: summary.lastOpenedAt,
+        handle,
+      }
+      await ensureVaultMetadata(record)
+      await ensureVaultHasDocument(handle, id)
+
+      const store = useStore()
+      const namespace = vaultNamespace(id)
+      const snapshot = store.readNamespaceSnapshot(namespace)
+      const nextPosts = await buildVaultPosts(handle, id, snapshot.posts)
+
+      await flushBeforeSwitch()
+      localStorage.setItem(ACTIVE_VAULT_KEY, id)
+      record.handle = handle
+      record.lastOpenedAt = Date.now()
+      await putVaultRecord(record).catch(error => console.warn(`Failed to update vault record:`, error))
+      summary.lastOpenedAt = record.lastOpenedAt
+
+      workspace.value = { kind: `vault`, vaultId: id }
+      conflict.value = null
+      store.loadWorkspace(namespace)
+      const selectedPost = options.selectPath
+        ? nextPosts.find(post => !post.isFolder && post.filePath === options.selectPath)
+        : undefined
+      store.replaceWorkspacePosts(nextPosts, selectedPost?.id ?? snapshot.currentPostId)
+      updateVaultStatus(id, `ready`)
+      pendingVaultId.value = null
+      gateError.value = ``
+      return true
+    }
+    catch (error: any) {
+      console.error(`Failed to open vault:`, error)
+      if (error?.name === `NotFoundError`) {
+        updateVaultStatus(id, `missing`)
+        gateError.value = `仓库文件夹不存在或已被移动`
+      }
+      else {
+        updateVaultStatus(id, `error`)
+        gateError.value = error?.message || `打开仓库失败`
+      }
+      toast.error(gateError.value)
+      return false
+    }
+  }
+
+  async function init() {
+    if (initPromise) {
+      return initPromise
+    }
+    initPromise = (async () => {
+      gate.value = `loading`
+      try {
+        await migrateLegacyData()
+        const records = await getAllVaultRecords().catch((error) => {
+          console.error(`Failed to read vault records:`, error)
+          return [] as VaultRecord[]
+        })
+        handles.clear()
+        for (const record of records) {
+          handles.set(record.id, record.handle)
+        }
+        vaults.value = records.map(record => ({
+          schemaVersion: record.schemaVersion ?? 1,
+          id: record.id,
+          name: record.name,
+          createdAt: record.createdAt,
+          lastOpenedAt: record.lastOpenedAt,
+          status: `ready`,
+        }))
+        await refreshVaultStatuses(records)
+        updateDraftCount()
+
+        const store = useStore()
+        // Desktop shells will receive native file-system support in a later phase.
+        if (!isFileSystemAPISupported.value || store.isElectron || store.isTauri) {
+          workspace.value = { kind: `drafts` }
+          store.loadWorkspace(DRAFTS_NAMESPACE, { seedDrafts: true })
+          gate.value = `ready`
+          return
+        }
+
+        if (vaults.value.length === 0) {
+          gate.value = `onboarding`
+          return
+        }
+
+        const activeId = localStorage.getItem(ACTIVE_VAULT_KEY) || ``
+        const activeVault = activeId ? vaults.value.find(vault => vault.id === activeId) : undefined
+        if (!activeVault) {
+          gate.value = `chooser`
+          return
+        }
+        if (activeVault.status === `needs-permission`) {
+          pendingVaultId.value = activeVault.id
+          gate.value = `needs-permission`
+          return
+        }
+        if (activeVault.status !== `ready`) {
+          pendingVaultId.value = activeVault.id
+          gateError.value = activeVault.status === `missing`
+            ? `仓库文件夹不存在或已被移动`
+            : `仓库暂时无法访问`
+          gate.value = `chooser`
+          return
+        }
+        const ok = await openVault(activeVault.id, { fromGesture: false })
+        gate.value = ok ? `ready` : `chooser`
+      }
+      catch (error: any) {
+        console.error(`Failed to initialize vault store:`, error)
+        gateError.value = error?.message || `初始化失败`
+        gate.value = `onboarding`
+      }
+    })()
+    return initPromise
+  }
+
+  async function unlockPendingVault() {
+    const id = pendingVaultId.value
+    if (!id || isBusy.value) {
+      return false
+    }
+    isBusy.value = true
+    try {
+      const ok = await openVault(id, { fromGesture: true })
+      if (ok) {
+        gate.value = `ready`
+      }
+      return ok
+    }
+    finally {
+      isBusy.value = false
+    }
+  }
+
+  async function switchToVault(id: string) {
+    if (isBusy.value) {
+      return false
+    }
+    isBusy.value = true
+    try {
+      const previousWorkspace = workspace.value
+      const ok = await openVault(id, { fromGesture: true })
+      if (!ok) {
+        // Keep the previous workspace untouched if opening failed.
+        if (gate.value === `ready`) {
+          workspace.value = previousWorkspace
+        }
+        return false
+      }
+      gate.value = `ready`
+      return true
+    }
+    finally {
+      isBusy.value = false
+    }
+  }
+
+  async function enterDraftsInternal() {
+    await flushBeforeSwitch()
+    const store = useStore()
+    workspace.value = { kind: `drafts` }
+    store.loadWorkspace(DRAFTS_NAMESPACE, { seedDrafts: true })
+    updateDraftCount()
+    gate.value = `ready`
+    gateError.value = ``
+    conflict.value = null
+    return true
+  }
+
+  async function enterDrafts() {
+    if (isBusy.value) {
+      return false
+    }
+    isBusy.value = true
+    try {
+      return await enterDraftsInternal()
+    }
+    finally {
+      isBusy.value = false
+    }
+  }
+
+  async function pickVaultDirectory(): Promise<{ handle: FileSystemDirectoryHandle, meta: VaultFileMeta | null } | null> {
+    if (!isFileSystemAPISupported.value) {
+      toast.error(`您的浏览器不支持 File System Access API`)
+      return null
+    }
+    try {
+      isBusy.value = true
+      const handle = await window.showDirectoryPicker({
+        mode: `readwrite`,
+        id: `docsplus-vault`,
+        startIn: `documents`,
+      })
+      let permission = await handle.queryPermission({ mode: `readwrite` })
+      if (permission !== `granted`) {
+        permission = await handle.requestPermission({ mode: `readwrite` })
+      }
+      if (permission !== `granted`) {
+        toast.error(`未授予文件夹访问权限`)
+        return null
+      }
+      const meta = await readVaultMeta(handle).catch(() => null)
+      return { handle, meta }
+    }
+    catch (error: any) {
+      if (error?.name !== `AbortError`) {
+        console.error(`Failed to pick vault directory:`, error)
+        toast.error(`选择文件夹失败: ${error?.message ?? `未知错误`}`)
+      }
+      return null
+    }
+    finally {
+      isBusy.value = false
+    }
+  }
+
+  async function addPickedVault(handle: FileSystemDirectoryHandle) {
+    if (isBusy.value) {
+      return false
+    }
+    isBusy.value = true
+    try {
+      let meta = await readVaultMeta(handle).catch(() => null)
+      let existingId = ``
+      let existingHandleSame = false
+      for (const vault of vaults.value) {
+        const existingHandle = handles.get(vault.id)
+        if (!existingHandle) {
+          continue
+        }
+        try {
+          if (await existingHandle.isSameEntry(handle)) {
+            existingId = vault.id
+            existingHandleSame = true
+            break
+          }
+        }
+        catch {
+          // Ignore stale handles.
+        }
+      }
+      if (!existingId && meta) {
+        const byId = vaults.value.find(vault => vault.id === meta!.id)
+        if (byId) {
+          existingId = byId.id
+        }
+      }
+
+      if (existingId) {
+        if (!existingHandleSame) {
+          const record = await getAllVaultRecords()
+          const oldRecord = record.find(item => item.id === existingId)
+          if (oldRecord) {
+            oldRecord.handle = handle
+            await putVaultRecord(oldRecord)
+            handles.set(existingId, handle)
+          }
+        }
+        const ok = await openVault(existingId, { fromGesture: true })
+        if (ok) {
+          gate.value = `ready`
+        }
+        return ok
+      }
+
+      const now = Date.now()
+      const vaultId = meta?.id ?? generateVaultId()
+      const name = meta?.name || handle.name || `Vault`
+      if (!meta) {
+        meta = {
+          schemaVersion: 1,
+          id: vaultId,
+          name,
+          createdAt: now,
+        }
+        await writeVaultMeta(handle, meta)
+      }
+      const record: VaultRecord = {
+        ...meta,
+        handle,
+        lastOpenedAt: now,
+      }
+      await putVaultRecord(record)
+      handles.set(vaultId, handle)
+      vaults.value.push({
+        ...meta,
+        lastOpenedAt: now,
+        status: `ready`,
+      })
+      const ok = await openVault(vaultId, { fromGesture: true })
+      if (ok) {
+        gate.value = `ready`
+      }
+      return ok
+    }
+    catch (error: any) {
+      console.error(`Failed to add vault:`, error)
+      toast.error(`创建仓库失败: ${error?.message ?? `未知错误`}`)
+      return false
+    }
+    finally {
+      isBusy.value = false
+    }
+  }
+
+  async function relinkVault(id: string) {
+    if (isBusy.value) {
+      return false
+    }
+    const picked = await pickVaultDirectory()
+    if (!picked) {
+      return false
+    }
+    isBusy.value = true
+    try {
+      const records = await getAllVaultRecords()
+      const record = records.find(item => item.id === id)
+      if (!record) {
+        return false
+      }
+      record.handle = picked.handle
+      const meta = await readVaultMeta(picked.handle).catch(() => null)
+      if (!meta) {
+        await writeVaultMeta(picked.handle, {
+          schemaVersion: 1,
+          id: record.id,
+          name: record.name,
+          createdAt: record.createdAt,
+        })
+      }
+      await putVaultRecord(record)
+      handles.set(id, picked.handle)
+      updateVaultStatus(id, `ready`)
+      if (workspace.value.kind === `vault` && workspace.value.vaultId === id) {
+        return await openVault(id, { fromGesture: true })
+      }
+      if (gate.value !== `ready`) {
+        const ok = await openVault(id, { fromGesture: true })
+        if (ok) {
+          gate.value = `ready`
+        }
+        return ok
+      }
+      return true
+    }
+    catch (error: any) {
+      console.error(`Failed to relink vault:`, error)
+      toast.error(`重新关联仓库失败: ${error?.message ?? `未知错误`}`)
+      return false
+    }
+    finally {
+      isBusy.value = false
+    }
+  }
+
+  async function removeVault(id: string) {
+    if (isBusy.value) {
+      return
+    }
+    isBusy.value = true
+    try {
+      await deleteVaultRecord(id)
+      handles.delete(id)
+      vaults.value = vaults.value.filter(vault => vault.id !== id)
+      if (localStorage.getItem(ACTIVE_VAULT_KEY) === id) {
+        localStorage.removeItem(ACTIVE_VAULT_KEY)
+      }
+      if (pendingVaultId.value === id) {
+        pendingVaultId.value = null
+      }
+      if (workspace.value.kind === `vault` && workspace.value.vaultId === id) {
+        await enterDraftsInternal()
+      }
+      else if (gate.value !== `ready`) {
+        gate.value = vaults.value.length > 0 ? `chooser` : `onboarding`
+      }
+    }
+    finally {
+      isBusy.value = false
+    }
+  }
+
+  async function refreshVault(options: {
+    preferredId?: string | null
+    selectPath?: string | null
+    aliases?: Map<string, string>
+    preferCurrentAlias?: boolean
+  } = {}) {
+    const handle = getCurrentVaultHandle()
+    if (!handle || workspace.value.kind !== `vault`) {
+      return false
+    }
+    const vaultId = workspace.value.vaultId
+    const store = useStore()
+    try {
+      const currentPost = store.getPostById(store.currentPostId)
+      const alias = options.aliases
+      let preferredId = options.preferredId ?? store.currentPostId
+      if (options.preferCurrentAlias && currentPost?.filePath && alias) {
+        for (const [from] of alias) {
+          if (currentPost.filePath === from) {
+            preferredId = currentPost.id
+            break
+          }
+          if (currentPost.filePath.startsWith(`${from}/`)) {
+            preferredId = currentPost.id
+            break
+          }
+        }
+      }
+      let nextPosts = await buildVaultPosts(handle, vaultId, store.posts, {
+        aliases: alias,
+      })
+      if (!nextPosts.some(post => !post.isFolder)) {
+        await ensureVaultHasDocument(handle, vaultId)
+        nextPosts = await buildVaultPosts(handle, vaultId, store.posts, {
+          aliases: alias,
+        })
+      }
+      let resolvedPreferredId = preferredId
+      if (options.selectPath) {
+        const selected = nextPosts.find(post => !post.isFolder && post.filePath === options.selectPath)
+        if (selected) {
+          resolvedPreferredId = selected.id
+        }
+      }
+      if (resolvedPreferredId && !nextPosts.some(post => post.id === resolvedPreferredId)) {
+        if (currentPost?.filePath && alias) {
+          let nextPath = currentPost.filePath
+          for (const [from, to] of alias) {
+            if (currentPost.filePath === from) {
+              nextPath = to
+              break
+            }
+            if (currentPost.filePath.startsWith(`${from}/`)) {
+              nextPath = `${to}${currentPost.filePath.slice(from.length)}`
+              break
+            }
+          }
+          const moved = nextPosts.find(post => post.filePath === nextPath)
+          if (moved) {
+            resolvedPreferredId = moved.id
+          }
+        }
+      }
+      store.replaceWorkspacePosts(nextPosts, resolvedPreferredId)
+      return true
+    }
+    catch (error: any) {
+      console.error(`Failed to refresh vault:`, error)
+      if (error?.name === `NotFoundError`) {
+        updateVaultStatus(vaultId, `missing`)
+        toast.error(`仓库文件夹不存在或已被移动`)
+      }
+      else {
+        toast.error(`刷新仓库失败: ${error?.message ?? `未知错误`}`)
+      }
+      return false
+    }
+  }
+
+  async function refreshCurrent() {
+    if (workspace.value.kind === `drafts`) {
+      updateDraftCount()
+      return true
+    }
+    await flushBeforeSwitch()
+    return await refreshVault()
+  }
+
+  function validateParentParent(parentId: string | null, store: ReturnType<typeof useStore>) {
+    if (!parentId) {
+      return null
+    }
+    const parent = store.getPostById(parentId)
+    if (!parent || !parent.isFolder) {
+      return null
+    }
+    return parent
+  }
+
+  function hasSiblingTitle(title: string, parentId: string | null, excludeId?: string) {
+    const store = useStore()
+    return store.posts.some(post =>
+      post.id !== excludeId
+      && (post.parentId ?? null) === (parentId ?? null)
+      && post.title === title,
+    )
+  }
+
+  async function createFile(titleInput: string, parentId: string | null = null, content?: string) {
+    const error = validateNodeTitle(titleInput)
+    if (error) {
+      toast.error(error)
+      return null
+    }
+    const title = sanitizeNodeTitle(titleInput)
+    const store = useStore()
+    const parent = validateParentParent(parentId, store)
+    if (parentId && !parent) {
+      toast.error(`只能在文件夹下新建文件`)
+      return null
+    }
+    if (hasSiblingTitle(title, parent?.id ?? null)) {
+      toast.error(`同一位置已存在同名内容`)
+      return null
+    }
+    const initialContent = content ?? `# ${title}\n`
+
+    if (workspace.value.kind === `drafts`) {
+      const post = store.addPost(title, parent?.id ?? null)
+      post.content = initialContent
+      post.history = [{ datetime: new Date().toLocaleString(`zh-CN`), content: initialContent }]
+      updateDraftCount()
+      toast.success(`文件已创建`)
+      return post
+    }
+
+    const handle = getCurrentVaultHandle()
+    if (!handle) {
+      return null
+    }
+    isBusy.value = true
+    try {
+      await flushBeforeSwitch()
+      const parentPath = parent?.filePath ?? ``
+      const relativePath = joinVaultPath(parentPath, ensureMarkdownExtension(title))
+      if (await vaultPathExists(handle, relativePath)) {
+        toast.error(`目标位置已存在同名文件或文件夹`)
+        return null
+      }
+      await writeVaultFile(handle, relativePath, initialContent)
+      await refreshVault({ selectPath: relativePath })
+      updateDraftCount()
+      toast.success(`文件已创建`)
+      return store.posts.find(post => post.filePath === relativePath) ?? null
+    }
+    catch (error: any) {
+      console.error(`Failed to create vault file:`, error)
+      toast.error(`创建文件失败: ${error?.message ?? `未知错误`}`)
+      return null
+    }
+    finally {
+      isBusy.value = false
+    }
+  }
+
+  async function createFolder(titleInput: string, parentId: string | null = null) {
+    const error = validateNodeTitle(titleInput)
+    if (error) {
+      toast.error(error)
+      return null
+    }
+    const title = sanitizeNodeTitle(titleInput)
+    const store = useStore()
+    const parent = validateParentParent(parentId, store)
+    if (parentId && !parent) {
+      toast.error(`只能在文件夹下新建文件夹`)
+      return null
+    }
+    if (hasSiblingTitle(title, parent?.id ?? null)) {
+      toast.error(`同一位置已存在同名内容`)
+      return null
+    }
+
+    if (workspace.value.kind === `drafts`) {
+      const folder = store.addFolder(title, parent?.id ?? null)
+      toast.success(`文件夹已创建`)
+      return folder
+    }
+
+    const handle = getCurrentVaultHandle()
+    if (!handle) {
+      return null
+    }
+    isBusy.value = true
+    try {
+      await flushBeforeSwitch()
+      const parentPath = parent?.filePath ?? ``
+      const relativePath = joinVaultPath(parentPath, title)
+      if (await vaultPathExists(handle, relativePath)) {
+        toast.error(`目标位置已存在同名文件或文件夹`)
+        return null
+      }
+      await createVaultDirectory(handle, relativePath)
+      await refreshVault({ selectPath: null })
+      toast.success(`文件夹已创建`)
+      return store.posts.find(post => post.isFolder && post.filePath === relativePath) ?? null
+    }
+    catch (error: any) {
+      console.error(`Failed to create vault folder:`, error)
+      toast.error(`创建文件夹失败: ${error?.message ?? `未知错误`}`)
+      return null
+    }
+    finally {
+      isBusy.value = false
+    }
+  }
+
+  async function renameNode(id: string, newTitleInput: string) {
+    const error = validateNodeTitle(newTitleInput)
+    if (error) {
+      toast.error(error)
+      return false
+    }
+    const store = useStore()
+    const node = store.getPostById(id)
+    if (!node) {
+      return false
+    }
+    const title = sanitizeNodeTitle(newTitleInput)
+    if (title === node.title) {
+      return true
+    }
+    if (hasSiblingTitle(title, node.parentId ?? null, id)) {
+      toast.error(`同一位置已存在同名内容`)
+      return false
+    }
+
+    if (workspace.value.kind === `drafts`) {
+      store.renamePost(id, title)
+      toast.success(`重命名成功`)
+      return true
+    }
+
+    const handle = getCurrentVaultHandle()
+    if (!handle || !node.filePath) {
+      return false
+    }
+    isBusy.value = true
+    try {
+      await flushBeforeSwitch()
+      const isFolder = !!node.isFolder
+      const { parent } = splitVaultPath(node.filePath)
+      const newName = isFolder ? title : ensureMarkdownExtension(title)
+      const newPath = joinVaultPath(parent, newName)
+      if (await vaultPathExists(handle, newPath)) {
+        toast.error(`目标位置已存在同名文件或文件夹`)
+        return false
+      }
+      await moveVaultPath(handle, node.filePath, newPath, isFolder ? `directory` : `file`)
+      const aliases = new Map([[node.filePath, newPath]])
+      await refreshVault({ aliases })
+      toast.success(`重命名成功`)
+      return true
+    }
+    catch (err: any) {
+      console.error(`Failed to rename node:`, err)
+      toast.error(`重命名失败: ${err?.message ?? `未知错误`}`)
+      return false
+    }
+    finally {
+      isBusy.value = false
+    }
+  }
+
+  async function deleteNode(id: string) {
+    const store = useStore()
+    const node = store.getPostById(id)
+    if (!node) {
+      return false
+    }
+
+    if (workspace.value.kind === `drafts`) {
+      store.delPost(id)
+      if (!store.posts.some(post => !post.isFolder)) {
+        store.addPost(`未命名`, null)
+      }
+      updateDraftCount()
+      toast.success(`已删除`)
+      return true
+    }
+
+    const handle = getCurrentVaultHandle()
+    if (!handle || !node.filePath) {
+      return false
+    }
+    isBusy.value = true
+    try {
+      await flushBeforeSwitch()
+      const currentPost = store.getPostById(store.currentPostId)
+      const path = node.filePath
+      const deletingCurrent = currentPost && (
+        currentPost.filePath === path
+        || (currentPost.filePath?.startsWith(`${path}/`) ?? false)
+      )
+      await removeVaultPath(handle, path, node.isFolder ? `directory` : `file`)
+      await refreshVault({ preferredId: deletingCurrent ? null : store.currentPostId })
+      toast.success(`已删除`)
+      return true
+    }
+    catch (err: any) {
+      console.error(`Failed to delete node:`, err)
+      toast.error(`删除失败: ${err?.message ?? `未知错误`}`)
+      return false
+    }
+    finally {
+      isBusy.value = false
+    }
+  }
+
+  async function moveNode(sourceId: string, targetId: string | null) {
+    const store = useStore()
+    const source = store.getPostById(sourceId)
+    if (!source) {
+      return false
+    }
+    const target = targetId ? store.getPostById(targetId) : null
+    if (targetId && (!target || !target.isFolder)) {
+      toast.error(`只能移动到文件夹下`)
+      return false
+    }
+    if (sourceId === targetId) {
+      return false
+    }
+    if (target && source.isFolder && target.id === source.id) {
+      return false
+    }
+    if ((source.parentId ?? null) === (target?.id ?? null)) {
+      return false
+    }
+    if (hasSiblingTitle(source.title, target?.id ?? null, sourceId)) {
+      toast.error(`目标文件夹中已存在同名内容`)
+      return false
+    }
+
+    if (workspace.value.kind === `drafts`) {
+      store.updatePostParentId(sourceId, target?.id ?? null)
+      toast.success(`移动成功`)
+      return true
+    }
+
+    const handle = getCurrentVaultHandle()
+    if (!handle || !source.filePath) {
+      return false
+    }
+    const sourcePath = source.filePath
+    const targetPath = target?.filePath ?? ``
+    if (source.isFolder && (targetPath === sourcePath || targetPath.startsWith(`${sourcePath}/`))) {
+      toast.error(`不能将文件夹移动到其自身或子文件夹中`)
+      return false
+    }
+    isBusy.value = true
+    try {
+      await flushBeforeSwitch()
+      const { name } = splitVaultPath(sourcePath)
+      const newPath = joinVaultPath(targetPath, name)
+      if (newPath === sourcePath) {
+        return true
+      }
+      if (await vaultPathExists(handle, newPath)) {
+        toast.error(`目标位置已存在同名文件或文件夹`)
+        return false
+      }
+      await moveVaultPath(handle, sourcePath, newPath, source.isFolder ? `directory` : `file`)
+      const aliases = new Map([[sourcePath, newPath]])
+      await refreshVault({ aliases })
+      toast.success(`移动成功`)
+      return true
+    }
+    catch (err: any) {
+      console.error(`Failed to move node:`, err)
+      toast.error(`移动失败: ${err?.message ?? `未知错误`}`)
+      return false
+    }
+    finally {
+      isBusy.value = false
+    }
+  }
+
+  async function writePostContent(post: Post, content: string) {
+    if (workspace.value.kind !== `vault` || !post.filePath) {
+      return false
+    }
+    const handle = getCurrentVaultHandle()
+    if (!handle) {
+      return false
+    }
+    try {
+      await writeVaultFile(handle, post.filePath, content)
+      post.updateDatetime = new Date()
+      diskBaselines.set(`${workspace.value.vaultId}:${post.filePath}`, content)
+      return true
+    }
+    catch (error: any) {
+      console.error(`Failed to write vault file:`, error)
+      toast.error(`保存文件失败: ${error?.message ?? `未知错误`}`)
+      return false
+    }
+  }
+
+  async function saveCurrentPost() {
+    const store = useStore()
+    const post = store.getPostById(store.currentPostId)
+    if (!post || post.isFolder) {
+      return false
+    }
+    if (workspace.value.kind === `drafts`) {
+      openSaveDraftDialog(post.id)
+      return false
+    }
+    const handle = getCurrentVaultHandle()
+    if (!handle) {
+      return false
+    }
+    try {
+      let permission = await handle.queryPermission({ mode: `readwrite` })
+      if (permission !== `granted`) {
+        permission = await handle.requestPermission({ mode: `readwrite` })
+      }
+      if (permission !== `granted`) {
+        toast.error(`没有仓库写入权限`)
+        return false
+      }
+      const content = post.content || ``
+      if (!post.filePath) {
+        return false
+      }
+      await writeVaultFile(handle, post.filePath, content)
+      diskBaselines.set(`${workspace.value.vaultId}:${post.filePath}`, content)
+      post.updateDatetime = new Date()
+      toast.success(`已保存到 ${post.filePath}`)
+      return true
+    }
+    catch (error: any) {
+      console.error(`Failed to save current post:`, error)
+      toast.error(`保存失败: ${error?.message ?? `未知错误`}`)
+      return false
+    }
+  }
+
+  function openSaveDraftDialog(draftId?: string | null) {
+    const store = useStore()
+    const targetId = draftId ?? store.currentPostId
+    const post = store.getPostById(targetId)
+    if (!post || post.isFolder) {
+      toast.info(`请先选择要保存的草稿文件`)
+      return
+    }
+    saveDraftDialogDraftId.value = post.id
+    saveDraftDialogOpen.value = true
+  }
+
+  function getDraftSuggestedFolderPath(draftId: string): string {
+    const store = useStore()
+    const post = store.getPostById(draftId)
+    if (!post) {
+      return ``
+    }
+    const parts: string[] = []
+    let cursor = post.parentId ?? null
+    while (cursor) {
+      const parent = store.getPostById(cursor)
+      if (!parent) {
+        break
+      }
+      if (parent.isFolder) {
+        parts.unshift(parent.title)
+      }
+      cursor = parent.parentId ?? null
+    }
+    return parts.join(`/`)
+  }
+
+  async function saveDraftToVault(draftId: string, vaultId: string, folderPathInput = ``): Promise<boolean> {
+    if (isBusy.value) {
+      return false
+    }
+    const store = useStore()
+    const summary = vaults.value.find(vault => vault.id === vaultId)
+    const handle = handles.get(vaultId)
+    if (!summary || !handle) {
+      toast.error(`目标仓库不存在`)
+      return false
+    }
+    const draftPost = store.getPostById(draftId)
+    if (!draftPost || draftPost.isFolder) {
+      toast.error(`草稿不存在或已被移除`)
+      return false
+    }
+
+    let folderPath = ``
+    try {
+      folderPath = normalizeVaultPath(folderPathInput)
+      if (folderPath.split(`/`).some(part => part.startsWith(`.`))) {
+        toast.error(`目标目录名称不能以 . 开头`)
+        return false
+      }
+    }
+    catch {
+      toast.error(`目标目录路径无效`)
+      return false
+    }
+
+    isBusy.value = true
+    try {
+      const status = await checkHandleStatus({ handle })
+      if (status === `missing`) {
+        updateVaultStatus(vaultId, `missing`)
+        toast.error(`目标仓库文件夹无法访问`)
+        return false
+      }
+      if (status === `needs-permission`) {
+        const permission = await handle.requestPermission({ mode: `readwrite` })
+        if (permission !== `granted`) {
+          updateVaultStatus(vaultId, `needs-permission`)
+          toast.error(`未授予目标仓库访问权限`)
+          return false
+        }
+      }
+
+      const fileName = ensureMarkdownExtension(draftPost.title)
+      const available = await resolveAvailablePath(handle, folderPath, fileName, `file`)
+      await writeVaultFile(handle, available.path, draftPost.content || ``)
+
+      // Remove the draft after a successful write, then switch to the vault.
+      if (workspace.value.kind === `drafts`) {
+        store.delPost(draftId)
+        store.persistWorkspace()
+        updateDraftCount()
+      }
+      else {
+        const snapshot = store.readNamespaceSnapshot(DRAFTS_NAMESPACE)
+        const remainingPosts = snapshot.posts.filter(post => post.id !== draftId)
+        const remainingIds = new Set(remainingPosts.map(post => post.id))
+        store.writeNamespaceSnapshot(DRAFTS_NAMESPACE, {
+          posts: remainingPosts,
+          currentPostId: remainingIds.has(snapshot.currentPostId)
+            ? snapshot.currentPostId
+            : (remainingPosts.find(post => !post.isFolder)?.id ?? ``),
+          recentPosts: snapshot.recentPosts.filter(item => remainingIds.has(item.id)),
+        })
+        updateDraftCount()
+      }
+
+      saveDraftDialogOpen.value = false
+      saveDraftDialogDraftId.value = null
+      const ok = await openVault(vaultId, { fromGesture: true, selectPath: available.path })
+      if (!ok) {
+        return false
+      }
+      gate.value = `ready`
+      toast.success(`已保存到「${summary.name}」/${available.path}`)
+      return true
+    }
+    catch (error: any) {
+      console.error(`Failed to save draft to vault:`, error)
+      toast.error(`保存草稿失败: ${error?.message ?? `未知错误`}`)
+      return false
+    }
+    finally {
+      isBusy.value = false
+    }
+  }
+
+  async function saveAsCurrentPost(targetPathInput: string, options: { overwrite?: boolean } = {}): Promise<boolean> {
+    const store = useStore()
+    const post = store.getPostById(store.currentPostId)
+    if (!post || post.isFolder || workspace.value.kind !== `vault` || !post.filePath) {
+      return false
+    }
+    const handle = getCurrentVaultHandle()
+    if (!handle) {
+      return false
+    }
+    let targetPath: string
+    try {
+      targetPath = forEachMarkdownPath(targetPathInput)
+    }
+    catch {
+      toast.error(`无效路径`)
+      return false
+    }
+    if (!targetPath) {
+      toast.error(`缺少文件名`)
+      return false
+    }
+    isBusy.value = true
+    try {
+      await flushBeforeSwitch()
+      if (targetPath === post.filePath) {
+        return await saveCurrentPost()
+      }
+      if (await vaultPathExists(handle, targetPath) && !options.overwrite) {
+        toast.error(`目标路径已存在`)
+        return false
+      }
+      await writeVaultFile(handle, targetPath, post.content)
+      const oldPath = post.filePath
+      try {
+        await removeVaultPath(handle, oldPath, `file`)
+      }
+      catch (error) {
+        console.warn(`Failed to remove old file after save as:`, error)
+      }
+      diskBaselines.delete(`${workspace.value.vaultId}:${oldPath}`)
+      const aliases = new Map([[oldPath, targetPath]])
+      await refreshVault({ aliases, preferredId: post.id, selectPath: targetPath })
+      toast.success(`已另存为 ${targetPath}`)
+      return true
+    }
+    catch (error: any) {
+      console.error(`Failed to save as:`, error)
+      toast.error(`另存失败: ${error?.message ?? `未知错误`}`)
+      return false
+    }
+    finally {
+      isBusy.value = false
+    }
+  }
+
+  function forEachMarkdownPath(input: string): string {
+    const trimmed = input.trim()
+    if (!trimmed) {
+      return ``
+    }
+    const { parent, name } = splitVaultPath(trimmed)
+    if (!name) {
+      return ``
+    }
+    const fileName = ensureMarkdownExtension(name)
+    return joinVaultPath(parent, fileName)
+  }
+
+  async function checkCurrentExternalChange(options: { silent?: boolean } = {}) {
+    if (gate.value !== `ready` || workspace.value.kind !== `vault` || isBusy.value || conflict.value) {
+      return
+    }
+    const store = useStore()
+    const post = store.getPostById(store.currentPostId)
+    if (!post || post.isFolder || !post.filePath) {
+      return
+    }
+    const handle = getCurrentVaultHandle()
+    if (!handle) {
+      return
+    }
+    const key = `${workspace.value.vaultId}:${post.filePath}`
+    try {
+      const diskContent = await readVaultFile(handle, post.filePath)
+      const baseline = diskBaselines.get(key)
+      if (baseline === undefined) {
+        diskBaselines.set(key, diskContent)
+        if (diskContent !== post.content) {
+          setConflict(post, diskContent)
+        }
+        return
+      }
+      if (diskContent === baseline) {
+        return
+      }
+      if (diskContent === post.content) {
+        diskBaselines.set(key, diskContent)
+        return
+      }
+      setConflict(post, diskContent)
+    }
+    catch (error: any) {
+      if (error?.name === `NotFoundError`) {
+        const baseline = diskBaselines.get(key)
+        diskBaselines.delete(key)
+        if (baseline !== undefined && !options.silent) {
+          toast.error(`文件已被外部删除或移动，正在刷新仓库`)
+          await refreshVault()
+        }
+      }
+      else {
+        console.error(`Failed to check external change:`, error)
+      }
+    }
+  }
+
+  function setConflict(post: Post, diskContent: string) {
+    const diff = createTwoFilesPatch(
+      `当前内容`,
+      `磁盘文件`,
+      post.content || ``,
+      diskContent,
+    )
+    conflict.value = {
+      postId: post.id,
+      diffContent: diff,
+      diskContent,
+    }
+  }
+
+  function acceptDiskVersion() {
+    const current = conflict.value
+    if (!current || workspace.value.kind !== `vault`) {
+      conflict.value = null
+      return
+    }
+    const store = useStore()
+    const post = store.getPostById(current.postId)
+    if (post) {
+      store.syncFileToPost(post.id, current.diskContent)
+      post.history ??= []
+      post.history.unshift({
+        datetime: new Date().toLocaleString(`zh-CN`),
+        content: current.diskContent,
+      })
+      post.history.length = Math.min(post.history.length, 10)
+      if (post.filePath) {
+        diskBaselines.set(`${workspace.value.vaultId}:${post.filePath}`, current.diskContent)
+      }
+      toast.success(`已载入磁盘内容`)
+    }
+    conflict.value = null
+  }
+
+  async function keepLocalVersion() {
+    const current = conflict.value
+    if (!current || workspace.value.kind !== `vault`) {
+      conflict.value = null
+      return
+    }
+    const store = useStore()
+    const post = store.getPostById(current.postId)
+    if (post) {
+      const ok = await writePostContent(post, post.content || ``)
+      if (ok) {
+        toast.success(`已保存当前内容到文件`)
+      }
+    }
+    conflict.value = null
+  }
+
+  function expandAll() {
+    const store = useStore()
+    store.posts.forEach((post) => {
+      if (post.isFolder) {
+        post.collapsed = false
+      }
+    })
+  }
+
+  function collapseAll() {
+    const store = useStore()
+    store.posts.forEach((post) => {
+      if (post.isFolder) {
+        post.collapsed = true
+      }
+    })
+  }
+
+  async function resolveAvailablePath(
+    handle: FileSystemDirectoryHandle,
+    parentPath: string,
+    name: string,
+    type: `file` | `directory`,
+  ): Promise<{ path: string, name: string }> {
+    let candidateName = name
+    let counter = 0
+    while (true) {
+      const path = joinVaultPath(parentPath, candidateName)
+      if (!(await vaultPathExists(handle, path))) {
+        return { path, name: candidateName }
+      }
+      counter++
+      if (type === `file`) {
+        const extIdx = name.lastIndexOf(`.`)
+        const base = extIdx > 0 ? name.slice(0, extIdx) : name
+        const ext = extIdx > 0 ? name.slice(extIdx) : ``
+        candidateName = `${base}-${counter}${ext}`
+      }
+      else {
+        candidateName = `${name}-${counter}`
+      }
+    }
+  }
+
+  function clearConflict() {
+    conflict.value = null
+  }
+
+  function setupExternalChangeWatchers() {
+    if (typeof window === `undefined`) {
+      return () => {}
+    }
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const scheduleCheck = () => {
+      if (document.hidden) {
+        return
+      }
+      if (timer) {
+        clearTimeout(timer)
+      }
+      timer = setTimeout(() => {
+        checkCurrentExternalChange({ silent: true })
+      }, 300)
+    }
+    const onVisibility = () => {
+      if (!document.hidden) {
+        scheduleCheck()
+      }
+    }
+    window.addEventListener(`focus`, scheduleCheck)
+    document.addEventListener(`visibilitychange`, onVisibility)
+    return () => {
+      if (timer) {
+        clearTimeout(timer)
+      }
+      window.removeEventListener(`focus`, scheduleCheck)
+      document.removeEventListener(`visibilitychange`, onVisibility)
+    }
+  }
+
+  return {
+    gate,
+    gateError,
+    isBusy,
+    vaults,
+    workspace,
+    pendingVaultId,
+    pendingVault,
+    currentVault,
+    currentWorkspaceName,
+    saveAsDialogOpen,
+    saveDraftDialogOpen,
+    saveDraftDialogDraftId,
+    conflict,
+    draftCount,
+    isFileSystemAPISupported,
+    isVaultWorkspace,
+    isDraftsWorkspace,
+    treeNodes,
+    getCurrentVaultHandle,
+    init,
+    unlockPendingVault,
+    switchToVault,
+    enterDrafts,
+    pickVaultDirectory,
+    addPickedVault,
+    relinkVault,
+    removeVault,
+    refreshCurrent,
+    refreshVault,
+    createFile,
+    createFolder,
+    renameNode,
+    deleteNode,
+    moveNode,
+    writePostContent,
+    saveCurrentPost,
+    saveAsCurrentPost,
+    openSaveDraftDialog,
+    getDraftSuggestedFolderPath,
+    saveDraftToVault,
+    checkCurrentExternalChange,
+    acceptDiskVersion,
+    keepLocalVersion,
+    clearConflict,
+    updateDraftCount,
+    expandAll,
+    collapseAll,
+    onBeforeWorkspaceSwitch,
+    setupExternalChangeWatchers,
+    flushBeforeSwitch,
+  }
+})

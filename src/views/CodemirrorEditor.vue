@@ -11,7 +11,6 @@ import {
   useAIPolish,
 } from '@/components/AIPolish'
 import EmojiPicker from '@/components/CodemirrorEditor/EmojiPicker.vue'
-import FolderSourcePanel from '@/components/CodemirrorEditor/FolderSourcePanel.vue'
 import SaveAsFile from '@/components/CodemirrorEditor/SaveAsFile.vue'
 import MathEditorDialog from '@/components/MathEditorDialog.vue'
 import {
@@ -20,11 +19,12 @@ import {
   ResizablePanelGroup,
 } from '@/components/ui/resizable'
 import { SearchTab } from '@/components/ui/search-tab'
+import SaveDraftToVaultDialog from '@/components/Vault/SaveDraftToVaultDialog.vue'
 import getImgHostOptions from '@/composables/imageHostOptions'
 import { altKey, altSign, ctrlKey, ctrlSign } from '@/config'
 import { infographicDSLStore, mathDSLStore, mermaidDSLStore } from '@/lib/utils'
 import { useEmojiStore } from '@/stores/emoji'
-import { useFolderSourceStore } from '@/stores/folderSource'
+import { useVaultStore } from '@/stores/vault'
 import { checkImage, formatFileSize, toBase64 } from '@/utils'
 import { createExtraKeys, insertSnippet } from '@/utils/editor'
 import { ensureFluentLoaded } from '@/utils/emojiRegistry'
@@ -33,7 +33,7 @@ import { fileMigrate, fileUpload } from '@/utils/file'
 import { svgToTransparentPng } from '@/utils/svg2png'
 
 const store = useStore()
-const folderSourceStore = useFolderSourceStore()
+const vaultStore = useVaultStore()
 const displayStore = useDisplayStore()
 
 const { isDark, output, editor, viewMode } = storeToRefs(store)
@@ -1361,7 +1361,8 @@ onUnmounted(() => {
       <div
         class="container-main-section border-radius-10 relative flex flex-1 overflow-hidden border-1"
       >
-        <SaveAsFile v-model:open="folderSourceStore.showDialogWhenSaveAsFile" :post="store.posts[store.currentPostIndex]" />
+        <SaveAsFile v-model:open="vaultStore.saveAsDialogOpen" :post="store.posts[store.currentPostIndex]" />
+        <SaveDraftToVaultDialog />
         <ResizablePanelGroup direction="horizontal">
           <ResizablePanel
             :default-size="10"
@@ -1393,14 +1394,6 @@ onUnmounted(() => {
             </div>
           </ResizablePanel>
           <ResizableHandle />
-          <ResizablePanel
-            :default-size="store.isOpenFolderPanel ? 15 : 0"
-            :max-size="store.isOpenFolderPanel ? 25 : 0"
-            :min-size="store.isOpenFolderPanel ? 10 : 0"
-          >
-            <FolderSourcePanel />
-          </ResizablePanel>
-          <ResizableHandle v-if="store.isOpenFolderPanel" class="hidden md:block" />
           <ResizablePanel class="flex">
             <div
               v-show="(!store.isMobile || (store.isMobile && showEditor)) && (viewMode !== 'preview')"

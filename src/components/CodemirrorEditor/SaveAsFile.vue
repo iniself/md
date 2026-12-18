@@ -1,57 +1,79 @@
 <script setup lang="ts">
-import { setTimeout } from 'node:timers'
-import {
-  FolderOpen,
-  RefreshCw,
-} from 'lucide-vue-next'
+import { FolderOpen, RefreshCw } from 'lucide-vue-next'
 import { toast } from 'vue-sonner'
-
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
 import { useCustomConfirmDialog } from '@/composables/useCustomConfirmDialog'
-import { useFolderFileSync } from '@/composables/useFolderFileSync'
 import type { Post } from '@/stores'
-import { useFolderSourceStore } from '@/stores/folderSource'
-import type { FileSystemNode } from '@/stores/folderSource'
-import { splitPath, withMinDuration } from '@/utils/index'
+import { useVaultStore } from '@/stores/vault'
+import type { WorkspaceTreeNode } from '@/types/vault'
 import FolderTree from './FolderTree.vue'
 
-const props = defineProps<{ open: boolean, post: Post }>()
+const props = defineProps<{ open: boolean, post?: Post }>()
 const emit = defineEmits([`update:open`])
+
 const { confirm, dialog } = useCustomConfirmDialog()
+const vaultStore = useVaultStore()
 
 const expandedPaths = ref<Set<string>>(new Set())
-
-const folderSourceStore = useFolderSourceStore()
-const { setCurrentFilePath } = useFolderFileSync()
-
-const {
-  currentFolderHandle,
-  fileTree,
-  selectedFilePath,
-  isLoading,
-  savePostAsFileOk,
-} = storeToRefs(folderSourceStore)
+const currentSavePath = ref(``)
+const fileNameInput = ref(``)
 
 const dialogVisible = computed({
   get: () => props.open,
-  set: v => emit(`update:open`, v),
+  set: value => emit(`update:open`, value),
 })
 
-watch(
-  () => dialogVisible.value,
-  (newVal, oldVal) => {
-    if (!oldVal && newVal) {
-      scrollToBottom(true)
-    }
+const treeNodes = computed(() => vaultStore.treeNodes)
 
-    if (oldVal && !newVal) {
-      cleanup()
+function collectFolderPaths(nodes: WorkspaceTreeNode[], result: string[] = []): string[] {
+  for (const node of nodes) {
+    if (node.type === `directory`) {
+      result.push(node.path)
+      collectFolderPaths(node.children ?? [], result)
+    }
+  }
+  return result
+}
+
+function collectFilePaths(nodes: WorkspaceTreeNode[], result = new Set<string>()): Set<string> {
+  for (const node of nodes) {
+    if (node.type === `file`) {
+      result.add(node.path)
+    }
+    else {
+      collectFilePaths(node.children ?? [], result)
+    }
+  }
+  return result
+}
+
+watch(
+  () => props.open,
+  (open) => {
+    if (!open) {
+      return
+    }
+    currentSavePath.value = ``
+    fileNameInput.value = props.post?.filePath ?? `${props.post?.title ?? `未命名`}.md`
+    expandedPaths.value = new Set(collectFolderPaths(treeNodes.value))
+  },
+)
+
+watch(
+  () => vaultStore.workspace,
+  () => {
+    if (props.open) {
+      expandedPaths.value = new Set(collectFolderPaths(treeNodes.value))
     }
   },
 )
@@ -63,160 +85,80 @@ function handleToggleExpand(path: string) {
   else {
     expandedPaths.value.add(path)
   }
-  // 触发响应式更新
   expandedPaths.value = new Set(expandedPaths.value)
 }
 
-onMounted(async () => {
-  await scrollToBottom(true)
-})
-
-async function scrollToBottom(force = false) {
-  await nextTick()
-  const container = document.querySelector(`.folder-container`)
-  if (container) {
-    const isNearBottom = (container.scrollTop + container.clientHeight)
-      >= (container.scrollHeight - 50)
-    if (force || isNearBottom) {
-      container.scrollTop = container.scrollHeight
-      await new Promise(resolve => setTimeout(resolve, 50))
-    }
-  }
+function handleSelectFile(node: WorkspaceTreeNode) {
+  const idx = node.path.lastIndexOf(`/`)
+  currentSavePath.value = idx === -1 ? `` : node.path.slice(0, idx)
+  fileNameInput.value = idx === -1 ? node.path : node.path.slice(idx + 1)
 }
 
-// 保存路径
-const fileNameInput = ref(props.post.title)
-
-watch(
-  () => props.open,
-  (open) => {
-    if (open) {
-      fileNameInput.value = props.post.title
-    }
-  },
-)
-
-const currentSavePath = ref<string>(``)
-const showInput = ref(true)
-
-async function handleSelectFile(node: any) {
-  fileNameInput.value = ``
+function handleSelectFolder(node: WorkspaceTreeNode) {
   currentSavePath.value = node.path
-  setCurrentFilePath(node.path)
-  showInput.value = false
+  fileNameInput.value = props.post?.title ?? ``
+  expandedPaths.value.add(node.path)
+  expandedPaths.value = new Set(expandedPaths.value)
 }
 
-async function handleSelectFolder(node: any) {
-  fileNameInput.value = props.post.title
-  currentSavePath.value = `${node.path}/`
-  setCurrentFilePath(node.path)
-  showInput.value = true
-}
-
-const normalizedFileName = computed(() => {
-  if (!fileNameInput.value)
+const normalizedTarget = computed(() => {
+  const raw = [
+    currentSavePath.value,
+    fileNameInput.value.trim(),
+  ].filter(Boolean).join(`/`)
+  const cleaned = raw.replace(/\\/g, `/`).replace(/^\/+|\/+$/g, ``)
+  if (!cleaned) {
     return ``
-
-  return fileNameInput.value.endsWith(`.md`)
-    ? fileNameInput.value
-    : `${fileNameInput.value}.md`
+  }
+  const parts = cleaned.split(`/`).map(part => part.trim()).filter(Boolean)
+  if (parts.some(part => part === `.` || part === `..`)) {
+    return ``
+  }
+  const joined = parts.join(`/`)
+  return /\.md$/i.test(joined) ? joined : `${joined}.md`
 })
 
-const fullSavePath = computed(() => {
-  const basePath
-    = currentSavePath.value
-      || (folderSourceStore.currentFolderHandle
-        ? `${folderSourceStore.currentFolderHandle.name}/`
-        : ``)
-  return basePath + normalizedFileName.value
-})
-
-function cleanup() {
-  if (savePostAsFileOk.value) {
-    currentSavePath.value = ``
-    fileNameInput.value = ``
-    expandedPaths.value.clear()
-    savePostAsFileOk.value = false
-  }
-  else {
-    currentSavePath.value = ``
-    fileNameInput.value = ``
-    folderSourceStore.closeFolder()
-    expandedPaths.value.clear()
-    setCurrentFilePath(null)
-  }
-}
-
-function reSelectFolder() {
-  cleanup()
-  folderSourceStore.startSelectFolderWhenSaveAsFile = true
-}
-
-function hasPath(tree: FileSystemNode[], targetPath: string): boolean {
-  for (const node of tree) {
-    if (node.path === targetPath)
-      return true
-    if (node.type === `directory` && node.children) {
-      if (hasPath(node.children, targetPath))
-        return true
-    }
-  }
-  return false
-}
+const fullSavePath = computed(() => normalizedTarget.value)
 
 async function handleSaveFile() {
-  const reg = /^[^/\\]+(?:\/[^/\\]+)*$/
-  if (!reg.test(fullSavePath.value)) {
-    toast.error(`无效路径!`)
+  if (!props.post || props.post.isFolder) {
+    toast.error(`当前没有可保存的文档`)
     return
   }
-  const { parentFolder, filename } = splitPath(fullSavePath.value, `/`)
-  if (!parentFolder) {
+  if (!vaultStore.isVaultWorkspace) {
+    toast.error(`请先切换到仓库，再将内容保存为本地文件`)
     return
   }
-
-  if (!filename) {
-    toast.error(`缺少文件名`)
+  const target = normalizedTarget.value
+  if (!target) {
+    toast.error(`无效路径`)
+    return
   }
-  else {
-    if (!showInput.value || hasPath(fileTree.value, fullSavePath.value)) {
-      const ok = await confirm({
-        title: ` 警告！`,
-        description: `要保存的 ${filename} 文件已经存在，确定覆盖？`,
-        confirmText: `覆盖`,
-        cancelText: `取消`,
-      })
-      if (ok) {
-        toast.info(`正在保存`)
-        folderSourceStore.currentFilePath = fullSavePath.value
-        folderSourceStore.startSavePostAsFile = true
-      }
-      else {
-        showInput.value = true
-        currentSavePath.value = ``
-      }
+  const existingPaths = collectFilePaths(treeNodes.value)
+  const targetExists = existingPaths.has(target)
+  const isCurrentFile = props.post.filePath === target
+  if (targetExists && !isCurrentFile) {
+    const ok = await confirm({
+      title: `覆盖文件`,
+      description: `要保存的 ${target} 文件已经存在，确定覆盖？`,
+      confirmText: `覆盖`,
+      cancelText: `取消`,
+    })
+    if (!ok) {
+      return
     }
-    else {
-      folderSourceStore.currentFilePath = fullSavePath.value
-      folderSourceStore.startSavePostAsFile = true
-    }
+  }
+  const ok = await vaultStore.saveAsCurrentPost(target, {
+    overwrite: targetExists || isCurrentFile,
+  })
+  if (ok) {
+    dialogVisible.value = false
   }
 }
 
 async function handleRefreshFolder() {
-  if (currentFolderHandle.value) {
-    cleanup()
-    isLoading.value = true
-    try {
-      await withMinDuration(
-        folderSourceStore.loadFileTree(currentFolderHandle.value.handle),
-        400,
-      )
-    }
-    finally {
-      isLoading.value = false
-    }
-  }
+  await vaultStore.refreshCurrent()
+  expandedPaths.value = new Set(collectFolderPaths(treeNodes.value))
 }
 </script>
 
@@ -229,34 +171,32 @@ async function handleRefreshFolder() {
         <div class="space-x-1 flex items-center">
           <DialogTitle>另存文件</DialogTitle>
           <Button
-            title="打开文件夹"
-            aria-label="打开文件夹"
-            variant="ghost"
-            size="icon"
-            @click="reSelectFolder"
-          >
-            <FolderOpen class="h-4 w-4" />
-          </Button>
-
-          <Button
             title="刷新"
             aria-label="刷新"
             variant="ghost"
             size="icon"
             @click="handleRefreshFolder"
           >
-            <RefreshCw class="h-4 w-4" :class="{ 'animate-spin': isLoading }" />
+            <RefreshCw class="h-4 w-4" :class="{ 'animate-spin': vaultStore.isBusy }" />
           </Button>
         </div>
-        <DialogDescription>选择和输入文件存储路径</DialogDescription>
+        <DialogDescription>
+          在当前仓库「{{ vaultStore.currentWorkspaceName }}」内选择保存路径
+        </DialogDescription>
       </DialogHeader>
 
-      <div
-        class="custom-scroll space-y-3 folder-container mb-4 flex-1 overflow-y-auto pr-2"
-      >
+      <div class="custom-scroll space-y-3 folder-container mb-4 flex-1 overflow-y-auto pr-2">
+        <div
+          v-if="treeNodes.length === 0"
+          class="text-muted-foreground flex flex-col items-center justify-center py-10 text-sm"
+        >
+          <FolderOpen class="mb-2 h-8 w-8 opacity-50" />
+          仓库中还没有文件
+        </div>
         <FolderTree
-          :nodes="fileTree"
-          :selected-path="selectedFilePath"
+          v-else
+          :nodes="treeNodes"
+          :selected-path="fullSavePath"
           :expanded-paths="expandedPaths"
           @select="handleSelectFile"
           @select-folder="handleSelectFolder"
@@ -264,20 +204,23 @@ async function handleRefreshFolder() {
         />
       </div>
       <div>
-        <Label class="mb-1 block text-sm font-medium">当前路径：{{ fullSavePath }}</Label>
+        <Label class="mb-1 block text-sm font-medium">当前路径：{{ fullSavePath || '未填写' }}</Label>
         <Input
-          v-if="showInput"
           v-model="fileNameInput"
           placeholder="文件名：new-folder/filename.md"
           class="focus:border-gray-400 focus:ring-1 focus:ring-gray-300"
+          @keyup.enter="handleSaveFile"
         />
       </div>
 
-      <div class="mt-2 flex flex-col gap-2 sm:flex-row">
+      <DialogFooter class="mt-2 flex flex-col gap-2 sm:flex-row">
+        <Button variant="outline" class="w-full sm:w-auto" @click="dialogVisible = false">
+          取消
+        </Button>
         <Button variant="default" size="lg" class="w-full" @click="handleSaveFile">
           保存
         </Button>
-      </div>
+      </DialogFooter>
     </DialogContent>
   </Dialog>
   <component :is="dialog" />
@@ -293,13 +236,6 @@ async function handleRefreshFolder() {
   background-color: hsl(var(--background));
 }
 
-/* highlight.js 暗黑主题适配 */
-.dark .hljs {
-  background: #0d1117 !important;
-  color: #c9d1d9 !important;
-}
-
-/* 自定义滚动条 */
 @media (pointer: coarse) {
   .custom-scroll::-webkit-scrollbar {
     width: 3px;
