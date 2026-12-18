@@ -17,7 +17,7 @@ import {
 } from '@/components/ui/dialog'
 
 import { useVaultPicker } from '@/composables/useVaultPicker'
-import { ctrlSign } from '@/config'
+import { ctrlSign, shiftSign } from '@/config'
 import { useVaultStore } from '@/stores/vault'
 import type { VaultSummary } from '@/types/vault'
 
@@ -32,7 +32,7 @@ const openedCommandPalette = defineModel<boolean>('openedCommandPalette')
 
 // 搜索关键字
 const searchWord = ref('')
-const workspaceView = ref(false)
+const { commandPaletteWorkspaceView: workspaceView } = storeToRefs(store)
 const whichTab = ref('recent')
 let lastTab = 'recent'
 const commandRef = ref<any>(null)
@@ -42,7 +42,7 @@ const commandGroup = [
     label: '切换工作区',
     description: '切换到本地仓库或草稿区',
     icon: FolderOpen,
-    kbd: [],
+    kbd: [ctrlSign, shiftSign, 'U'],
     keepOpen: true,
     action: () => {
       openWorkspaceView()
@@ -263,6 +263,11 @@ watch(openedCommandPalette, (open) => {
   if (!open) {
     searchWord.value = ``
     workspaceView.value = false
+    return
+  }
+  if (workspaceView.value) {
+    searchWord.value = ``
+    focusCommandInput()
   }
 })
 

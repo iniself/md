@@ -26,6 +26,12 @@ function handleKeydown(e: KeyboardEvent) {
     store.toggleLeftPanelMode()
   }
 
+  if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.code === `KeyU`) {
+    e.preventDefault()
+    store.commandPaletteWorkspaceView = true
+    store.openedCommandPalette = true
+  }
+
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === `p`) {
     e.preventDefault()
     store.exportPdfDialogVisible = !store.exportPdfDialogVisible

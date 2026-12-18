@@ -674,6 +674,7 @@ export const useStore = defineStore(`store`, () => {
    * 同步编辑器内容
    ********************************/
   const openedCommandPalette = ref(false)
+  const commandPaletteWorkspaceView = ref(false)
   const MAX_RECENT = 10
 
   watch([posts, currentPostId, recentPosts], () => {
@@ -1511,6 +1512,7 @@ export const useStore = defineStore(`store`, () => {
     posts,
     recentPosts,
     openedCommandPalette,
+    commandPaletteWorkspaceView,
     currentPostId,
     currentPostIndex,
     getPostById,
