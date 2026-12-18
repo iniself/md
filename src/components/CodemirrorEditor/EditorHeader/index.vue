@@ -58,6 +58,9 @@ function toggleCommandPalette() {
 
 // 工具函数，添加格式
 function addFormat(cmd: string) {
+  if (!editor.value) {
+    return
+  }
   (editor.value as any).options.extraKeys[cmd](editor.value)
 }
 
@@ -739,7 +742,7 @@ function transformAnchorsToZhihuCards(a: HTMLAnchorElement | HTMLElement, contai
 
       <!-- 复制按钮组 -->
       <div
-        class="bg-background space-x-1 text-background-foreground mx-2 flex items-center border rounded-md"
+        class="space-x-1 bg-background text-background-foreground mx-2 flex items-center border rounded-md"
       >
         <Button variant="ghost" class="shadow-none" @click="copy">
           复制

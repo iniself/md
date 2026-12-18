@@ -91,10 +91,6 @@ function handleNodeDrop(post: TreeNode) {
   }
   props.handleDrop(post.id)
 }
-
-function isOnlyFile(post: TreeNode) {
-  return !post.isFolder && store.posts.filter(item => !item.isFolder).length <= 1
-}
 </script>
 
 <template>
@@ -187,10 +183,7 @@ function isOnlyFile(post: TreeNode) {
           <DropdownMenuItem @click.stop="props.openDetailDialog(post)">
             <Info class="mr-2 size-4" /> 更多信息
           </DropdownMenuItem>
-          <DropdownMenuItem
-            v-if="!isOnlyFile(post)"
-            @click.stop="props.startDelPost(post.id)"
-          >
+          <DropdownMenuItem @click.stop="props.startDelPost(post.id)">
             <Trash2 class="mr-2 size-4" /> 删除
           </DropdownMenuItem>
         </DropdownMenuContent>

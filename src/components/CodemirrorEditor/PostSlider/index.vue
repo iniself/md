@@ -39,6 +39,18 @@ function openAddDialog(targetParentId: string | null = null, mode: 'file' | 'fol
   isOpenAddDialog.value = true
 }
 
+watch(
+  () => vaultStore.createDialogRequest,
+  (request) => {
+    if (!request) {
+      return
+    }
+    vaultStore.createDialogRequest = null
+    openAddDialog(request.parentId, request.mode)
+  },
+  { immediate: true },
+)
+
 async function addPost() {
   const value = addPostInputVal.value.trim()
   if (!value) {

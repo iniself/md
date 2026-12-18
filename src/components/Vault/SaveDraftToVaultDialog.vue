@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, watch } from 'vue'
+import { FolderOpen, Loader2, RefreshCw } from 'lucide-vue-next'
+import { computed, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import { Button } from '@/components/ui/button'
 import {
@@ -10,16 +11,23 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { useStore } from '@/stores'
 import { useVaultStore } from '@/stores/vault'
+import type { VaultFolderNode, VaultSummary } from '@/types/vault'
+import FolderPickerTree from './FolderPickerTree.vue'
 
 const store = useStore()
 const vaultStore = useVaultStore()
 
 const selectedVaultId = ref(``)
-const folderPath = ref(``)
+const selectedFolderPath = ref(``)
+const folderTree = ref<VaultFolderNode[]>([])
+const expandedPaths = ref<Set<string>>(new Set())
+const loadingTree = ref(false)
+const treeLoaded = ref(false)
+const treeError = ref(``)
+let treeRequestId = 0
 
 const dialogOpen = computed({
   get: () => vaultStore.saveDraftDialogOpen,
@@ -36,25 +44,158 @@ const draftPost = computed(() => {
   return id ? store.getPostById(id) : undefined
 })
 
-watch(
-  () => vaultStore.saveDraftDialogOpen,
-  (open) => {
-    if (!open) {
+const selectedVault = computed(() => {
+  return vaultStore.vaults.find(vault => vault.id === selectedVaultId.value) ?? null
+})
+
+function collectFolderPaths(nodes: VaultFolderNode[], result: string[] = []): string[] {
+  for (const node of nodes) {
+    result.push(node.path)
+    collectFolderPaths(node.children, result)
+  }
+  return result
+}
+
+function folderExists(nodes: VaultFolderNode[], path: string): boolean {
+  return nodes.some(node => node.path === path || folderExists(node.children, path))
+}
+
+function pickDefaultVaultId() {
+  const vaults = vaultStore.vaults
+  return vaults.find(vault => vault.status === `ready`)?.id
+    ?? vaults.find(vault => vault.status === `needs-permission`)?.id
+    ?? vaults[0]?.id
+    ?? ``
+}
+
+function applyDefaultSelection() {
+  const draftId = vaultStore.saveDraftDialogDraftId
+  const suggested = draftId ? vaultStore.getDraftSuggestedFolderPath(draftId) : ``
+  selectedFolderPath.value = suggested && folderExists(folderTree.value, suggested)
+    ? suggested
+    : ``
+}
+
+async function loadTreeForVault(requestPermission = false, resetSelection = true) {
+  const vaultId = selectedVaultId.value
+  if (!vaultId) {
+    folderTree.value = []
+    treeLoaded.value = false
+    return
+  }
+  const requestId = ++treeRequestId
+  loadingTree.value = true
+  treeError.value = ``
+  try {
+    const result = await vaultStore.getVaultFolderTree(vaultId, { requestPermission })
+    if (requestId !== treeRequestId) {
       return
     }
-    if (!vaultStore.vaults.some(vault => vault.id === selectedVaultId.value)) {
-      selectedVaultId.value = vaultStore.vaults.find(vault => vault.status !== `missing` && vault.status !== `error`)?.id
-        ?? vaultStore.vaults[0]?.id
-        ?? ``
+    if (!result.ok) {
+      folderTree.value = []
+      treeLoaded.value = false
+      if (result.status === `missing`) {
+        treeError.value = `目标仓库文件夹不存在或已被移动`
+      }
+      else if (result.status === `error`) {
+        treeError.value = `读取仓库目录失败`
+      }
+      else {
+        treeError.value = ``
+      }
+      return
     }
-    const draftId = vaultStore.saveDraftDialogDraftId
-    folderPath.value = draftId ? vaultStore.getDraftSuggestedFolderPath(draftId) : ``
+    folderTree.value = result.tree
+    treeLoaded.value = true
+    expandedPaths.value = new Set(collectFolderPaths(result.tree))
+    if (resetSelection || (selectedFolderPath.value && !folderExists(result.tree, selectedFolderPath.value))) {
+      applyDefaultSelection()
+    }
+  }
+  catch (error) {
+    if (requestId !== treeRequestId) {
+      return
+    }
+    console.error(`Failed to load vault folder tree:`, error)
+    folderTree.value = []
+    treeLoaded.value = false
+    treeError.value = `读取仓库目录失败`
+  }
+  finally {
+    if (requestId === treeRequestId) {
+      loadingTree.value = false
+    }
+  }
+}
+
+watch(
+  () => vaultStore.saveDraftDialogOpen,
+  async (open) => {
+    if (!open) {
+      treeRequestId++
+      folderTree.value = []
+      expandedPaths.value = new Set()
+      selectedFolderPath.value = ``
+      loadingTree.value = false
+      treeLoaded.value = false
+      treeError.value = ``
+      return
+    }
+    folderTree.value = []
+    expandedPaths.value = new Set()
+    selectedFolderPath.value = ``
+    treeLoaded.value = false
+    treeError.value = ``
+    if (!vaultStore.vaults.some(vault => vault.id === selectedVaultId.value)) {
+      selectedVaultId.value = pickDefaultVaultId()
+    }
+    else {
+      await loadTreeForVault(false, true)
+    }
   },
 )
 
+watch(selectedVaultId, async (newId, oldId) => {
+  if (newId === oldId || !vaultStore.saveDraftDialogOpen) {
+    return
+  }
+  folderTree.value = []
+  expandedPaths.value = new Set()
+  selectedFolderPath.value = ``
+  treeLoaded.value = false
+  treeError.value = ``
+  await loadTreeForVault(false, true)
+})
+
+function handleSelectVault(vault: VaultSummary) {
+  if (vault.status === `missing` || vault.status === `error`) {
+    return
+  }
+  selectedVaultId.value = vault.id
+}
+
+function toggleExpand(path: string) {
+  const next = new Set(expandedPaths.value)
+  if (next.has(path)) {
+    next.delete(path)
+  }
+  else {
+    next.add(path)
+  }
+  expandedPaths.value = next
+}
+
+function handleRefreshTree() {
+  void loadTreeForVault(false, false)
+}
+
+function handleAuthorizeTree() {
+  void loadTreeForVault(true, true)
+}
+
 function statusText(status: string) {
   if (status === `needs-permission`) {
-    return `点击保存时授权`
+    return `需要授权`
   }
   if (status === `missing`) {
     return `文件夹已丢失`
@@ -74,7 +215,7 @@ async function handleSave() {
     toast.error(`请选择目标仓库`)
     return
   }
-  await vaultStore.saveDraftToVault(draftPost.value.id, selectedVaultId.value, folderPath.value)
+  await vaultStore.saveDraftToVault(draftPost.value.id, selectedVaultId.value, selectedFolderPath.value)
 }
 </script>
 
@@ -111,7 +252,7 @@ async function handleSave() {
                 vault.status === 'missing' || vault.status === 'error' ? 'opacity-50 cursor-not-allowed' : '',
               ]"
               :disabled="vault.status === 'missing' || vault.status === 'error'"
-              @click="selectedVaultId = vault.id"
+              @click="handleSelectVault(vault)"
             >
               <span
                 class="h-3.5 w-3.5 flex shrink-0 items-center justify-center border rounded-full"
@@ -131,14 +272,76 @@ async function handleSave() {
         </div>
 
         <div class="space-y-1.5">
-          <Label class="text-sm font-medium">目标目录（可选）</Label>
-          <Input
-            v-model="folderPath"
-            placeholder="留空保存到仓库根目录，例如：笔记/项目"
-            @keyup.enter="handleSave"
-          />
+          <div class="flex items-center justify-between">
+            <Label class="text-sm font-medium">目标文件夹</Label>
+            <Button
+              title="刷新目录"
+              aria-label="刷新目录"
+              variant="ghost"
+              size="icon"
+              class="h-7 w-7"
+              :disabled="loadingTree || !selectedVaultId"
+              @click="handleRefreshTree"
+            >
+              <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': loadingTree }" />
+            </Button>
+          </div>
+
+          <div class="max-h-56 min-h-28 overflow-y-auto border rounded-md p-1">
+            <div v-if="loadingTree" class="text-muted-foreground flex items-center justify-center gap-2 py-8 text-xs">
+              <Loader2 class="animate-spin h-4 w-4" />
+              正在读取仓库目录...
+            </div>
+
+            <div v-else-if="treeError" class="text-muted-foreground flex flex-col items-center gap-2 px-3 py-7 text-center text-xs">
+              <span>{{ treeError }}</span>
+              <Button size="sm" variant="outline" @click="handleRefreshTree">
+                重试
+              </Button>
+            </div>
+
+            <div
+              v-else-if="selectedVault?.status === 'needs-permission' && !treeLoaded"
+              class="flex flex-col items-center gap-2 px-3 py-4 text-center"
+            >
+              <p class="text-muted-foreground text-xs">
+                需要授权后才能浏览该仓库的文件夹；不授权也可以直接保存到仓库根目录。
+              </p>
+              <Button size="sm" variant="outline" :disabled="vaultStore.isBusy" @click="handleAuthorizeTree">
+                授权并加载目录
+              </Button>
+            </div>
+
+            <template v-else>
+              <button
+                type="button"
+                class="w-full flex items-center gap-1 rounded px-2 py-1.5 text-left text-sm transition-colors"
+                :class="selectedFolderPath === '' ? 'bg-primary/10 text-primary font-medium' : 'hover:bg-muted/60'"
+                @click="selectedFolderPath = ''"
+              >
+                <span class="h-4 w-4 shrink-0" />
+                <FolderOpen class="text-muted-foreground h-4 w-4 shrink-0" />
+                <span>仓库根目录</span>
+              </button>
+              <FolderPickerTree
+                v-if="folderTree.length"
+                :nodes="folderTree"
+                :selected-path="selectedFolderPath"
+                :expanded-paths="expandedPaths"
+                @select="selectedFolderPath = $event"
+                @toggle-expand="toggleExpand"
+              />
+              <div v-else-if="treeLoaded" class="text-muted-foreground px-2 py-3 text-xs">
+                仓库里还没有子文件夹
+              </div>
+            </template>
+          </div>
+
+          <div class="text-muted-foreground text-xs">
+            保存位置：<span class="text-foreground font-medium">{{ selectedFolderPath || '仓库根目录' }}</span>
+          </div>
           <p class="text-muted-foreground text-xs">
-            子目录不存在时会自动创建；文件名与已有文件重名时会自动追加后缀。
+            文件名与已有文件重名时会自动追加后缀。
           </p>
         </div>
       </div>

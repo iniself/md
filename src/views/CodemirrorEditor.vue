@@ -3,7 +3,7 @@ import type { Editor } from 'codemirror'
 import type { Component, ComponentPublicInstance } from 'vue'
 import imageCompression from 'browser-image-compression'
 import { fromTextArea } from 'codemirror'
-import { ChartCandlestick, Code, Eye, MessagesSquare, Pen, Sigma, Smile, Table, TriangleAlert, Workflow } from 'lucide-vue-next'
+import { ChartCandlestick, Code, Eye, FileText, FolderPlus, MessagesSquare, Pen, PlusSquare, Sigma, Smile, Table, TriangleAlert, Workflow } from 'lucide-vue-next'
 import { onMounted, onUnmounted, watch } from 'vue'
 import {
   AIPolishButton,
@@ -38,6 +38,9 @@ const displayStore = useDisplayStore()
 
 const { isDark, output, editor, viewMode } = storeToRefs(store)
 const { editorRefresh } = store
+
+const currentPost = computed(() => store.getPostById(store.currentPostId))
+const hasCurrentPost = computed(() => !!currentPost.value && !currentPost.value.isFolder)
 
 const { toggleShowUploadImgDialog, toggleShowUploadImgToAnotherHostDialog } = displayStore
 
@@ -82,29 +85,43 @@ const timeout = ref<NodeJS.Timeout>()
 
 // 使浏览区与编辑区滚动条建立同步联系
 function leftAndRightScroll() {
+  if (!previewRef.value || !editor.value) {
+    return
+  }
   const scrollCB = (text: string) => {
     // AIPolishBtnRef.value?.close()
+    if (!previewRef.value || !editor.value) {
+      return
+    }
 
     let source: HTMLElement
     let target: HTMLElement
 
     clearTimeout(timeout.value)
     if (text === `preview`) {
-      source = previewRef.value!
-      target = document.querySelector<HTMLElement>(`.CodeMirror-scroll`)!
+      source = previewRef.value
+      const editorScroll = document.querySelector<HTMLElement>(`.CodeMirror-scroll`)
+      if (!editorScroll) {
+        return
+      }
+      target = editorScroll
 
-      editor.value!.off(`scroll`, editorScrollCB)
+      editor.value.off(`scroll`, editorScrollCB)
       timeout.value = setTimeout(() => {
-        editor.value!.on(`scroll`, editorScrollCB)
+        editor.value?.on(`scroll`, editorScrollCB)
       }, 300)
     }
     else {
-      source = document.querySelector<HTMLElement>(`.CodeMirror-scroll`)!
-      target = previewRef.value!
+      const editorScroll = document.querySelector<HTMLElement>(`.CodeMirror-scroll`)
+      if (!editorScroll) {
+        return
+      }
+      source = editorScroll
+      target = previewRef.value
 
       target.removeEventListener(`scroll`, previewScrollCB, false)
       timeout.value = setTimeout(() => {
-        target.addEventListener(`scroll`, previewScrollCB, false)
+        previewRef.value?.addEventListener(`scroll`, previewScrollCB, false)
       }, 300)
     }
 
@@ -123,8 +140,8 @@ function leftAndRightScroll() {
     scrollCB(`preview`)
   }
 
-  previewRef.value!.addEventListener(`scroll`, previewScrollCB, false)
-  editor.value!.on(`scroll`, editorScrollCB)
+  previewRef.value.addEventListener(`scroll`, previewScrollCB, false)
+  editor.value.on(`scroll`, editorScrollCB)
 }
 
 const migrateImg: MigrateContent = {
@@ -280,14 +297,21 @@ async function onPreviewContextMenu(e: MouseEvent) {
   }
 }
 
+function attachPreviewListener() {
+  const el = previewRef.value
+  if (!el) {
+    return
+  }
+  el.removeEventListener(`click`, onPreviewContextMenu)
+  el.addEventListener(`click`, onPreviewContextMenu)
+}
+
 onMounted(() => {
   setTimeout(() => {
-    leftAndRightScroll()
+    if (hasCurrentPost.value) {
+      leftAndRightScroll()
+    }
   }, 300)
-  const el = previewRef.value
-  if (!el)
-    return
-  el.addEventListener(`click`, onPreviewContextMenu)
 })
 
 onUnmounted(() => {
@@ -1104,6 +1128,9 @@ function createFormTextArea(dom: HTMLTextAreaElement) {
       editorRefresh()
 
       const currentPost = store.posts[store.currentPostIndex]
+      if (!currentPost || currentPost.isFolder) {
+        return
+      }
       const content = editor.getValue()
       if (content === currentPost.content) {
         return
@@ -1266,15 +1293,32 @@ function createFormTextArea(dom: HTMLTextAreaElement) {
   return textArea
 }
 
-// 初始化编辑器
-onMounted(() => {
-  const editorDom = editorRef.value
+let editorInitialized = false
 
-  if (editorDom == null) {
+function teardownEditor() {
+  if (editor.value) {
+    try {
+      toRaw(editor.value).toTextArea?.()
+    }
+    catch (error) {
+      console.warn(`Failed to teardown CodeMirror instance:`, error)
+    }
+    editor.value = null
+  }
+  editorInitialized = false
+}
+
+function initEditorIfNeeded() {
+  if (!hasCurrentPost.value || editorInitialized) {
     return
   }
-
-  editorDom.value = store.posts[store.currentPostIndex].content
+  const editorDom = editorRef.value
+  const post = currentPost.value
+  if (!editorDom || !post) {
+    return
+  }
+  editorInitialized = true
+  editorDom.value = post.content ?? ``
 
   // 预热本地表情图片地址。刷新后首次渲染可能跑在预热完成之前，
   // 这里完成后补一次重绘，保证自定义表情和 Fluent 首屏即显示。
@@ -1290,12 +1334,48 @@ onMounted(() => {
   })
 
   nextTick(() => {
-    editor.value = createFormTextArea(editorDom)
+    if (!hasCurrentPost.value) {
+      return
+    }
+    if (editorRef.value == null) {
+      editorInitialized = false
+      return
+    }
+    if (editor.value) {
+      return
+    }
+    const cm = createFormTextArea(editorDom)
+    editor.value = cm
 
-    initPolishEvent(editor.value)
+    initPolishEvent(cm)
+    attachPreviewListener()
     editorRefresh()
     mdLocalToRemote()
+    setTimeout(() => {
+      if (editor.value && previewRef.value) {
+        leftAndRightScroll()
+      }
+    }, 300)
   })
+}
+
+onMounted(() => {
+  initEditorIfNeeded()
+})
+
+watch(hasCurrentPost, async (has) => {
+  if (has) {
+    await nextTick()
+    initEditorIfNeeded()
+  }
+  else {
+    teardownEditor()
+  }
+})
+
+// 初始化编辑器
+onMounted(() => {
+  attachPreviewListener()
 })
 
 // 监听暗色模式变化并更新编辑器主题
@@ -1321,6 +1401,9 @@ onMounted(() => {
   // 定时，30 秒记录一次文章的历史记录
   historyTimer.value = setInterval(() => {
     const currentPost = store.posts[store.currentPostIndex]
+    if (!currentPost || currentPost.isFolder) {
+      return
+    }
 
     // 与最后一篇记录对比
     const pre = (currentPost.history || [])[0]?.content
@@ -1395,67 +1478,95 @@ onUnmounted(() => {
           </ResizablePanel>
           <ResizableHandle />
           <ResizablePanel class="flex">
-            <div
-              v-show="(!store.isMobile || (store.isMobile && showEditor)) && (viewMode !== 'preview')"
-              ref="codeMirrorWrapper"
-              class="codeMirror-wrapper relative flex-1"
-              :class="{
-                'order-1 border-l': !store.isEditOnLeft,
-                'border-r': store.isEditOnLeft,
-              }"
-            >
-              <SearchTab v-if="editor" ref="searchTabRef" :editor="editor" />
-              <AIFixedBtn
-                :is-mobile="store.isMobile"
-                :show-editor="showEditor"
-              />
-
-              <EditorContextMenu>
-                <textarea
-                  id="editor"
-                  ref="editorRef"
-                  type="textarea"
-                  placeholder="Your markdown text here."
-                />
-              </EditorContextMenu>
-            </div>
-            <div
-              v-show="(!store.isMobile || (store.isMobile && !showEditor)) && (viewMode !== 'edit')"
-              class="relative flex-1 overflow-x-hidden transition-width"
-              :class="[store.isOpenRightSlider ? 'w-0' : 'w-100']"
-            >
+            <template v-if="hasCurrentPost">
               <div
-                id="preview"
-                ref="previewRef"
-                class="preview-wrapper w-full p-5"
+                v-show="(!store.isMobile || (store.isMobile && showEditor)) && (viewMode !== 'preview')"
+                ref="codeMirrorWrapper"
+                class="codeMirror-wrapper relative flex-1"
+                :class="{
+                  'order-1 border-l': !store.isEditOnLeft,
+                  'border-r': store.isEditOnLeft,
+                }"
               >
-                <ContentViewer v-model:open="showContent">
-                  <img v-if="showContentType === 'image'" :src="contentOrUrl" class="object-contain">
-                  <div v-else-if="showContentType === 'svg'" v-html="contentOrUrl" />
-                </ContentViewer>
+                <SearchTab v-if="editor" ref="searchTabRef" :editor="editor" />
+                <AIFixedBtn
+                  :is-mobile="store.isMobile"
+                  :show-editor="showEditor"
+                />
+
+                <EditorContextMenu>
+                  <textarea
+                    id="editor"
+                    ref="editorRef"
+                    type="textarea"
+                    placeholder="Your markdown text here."
+                  />
+                </EditorContextMenu>
+              </div>
+              <div
+                v-show="(!store.isMobile || (store.isMobile && !showEditor)) && (viewMode !== 'edit')"
+                class="relative flex-1 overflow-x-hidden transition-width"
+                :class="[store.isOpenRightSlider ? 'w-0' : 'w-100']"
+              >
                 <div
-                  id="output-wrapper"
-                  class="w-full"
-                  :class="{ output_night: !backLight }"
+                  id="preview"
+                  ref="previewRef"
+                  class="preview-wrapper w-full p-5"
                 >
+                  <ContentViewer v-model:open="showContent">
+                    <img v-if="showContentType === 'image'" :src="contentOrUrl" class="object-contain">
+                    <div v-else-if="showContentType === 'svg'" v-html="contentOrUrl" />
+                  </ContentViewer>
                   <div
-                    class="preview border-x-1 shadow-xl"
-                    :class="[store.previewWidth]"
+                    id="output-wrapper"
+                    class="w-full"
+                    :class="{ output_night: !backLight }"
                   >
-                    <section id="output" :class="viewMode !== 'preview' ? 'w-full' : 'mx-auto w-full md:max-w-[80ch]'" v-html="output" />
-                    <div v-if="isCoping" class="loading-mask">
-                      <div class="loading-mask-box">
-                        <div class="loading__img" />
-                        <span>正在生成</span>
+                    <div
+                      class="preview border-x-1 shadow-xl"
+                      :class="[store.previewWidth]"
+                    >
+                      <section id="output" :class="viewMode !== 'preview' ? 'w-full' : 'mx-auto w-full md:max-w-[80ch]'" v-html="output" />
+                      <div v-if="isCoping" class="loading-mask">
+                        <div class="loading-mask-box">
+                          <div class="loading__img" />
+                          <span>正在生成</span>
+                        </div>
                       </div>
                     </div>
                   </div>
+                  <BackTop
+                    target="preview"
+                    :right="store.isMobile ? 24 : 20"
+                    :bottom="store.isMobile ? 90 : 20"
+                  />
                 </div>
-                <BackTop
-                  target="preview"
-                  :right="store.isMobile ? 24 : 20"
-                  :bottom="store.isMobile ? 90 : 20"
-                />
+              </div>
+            </template>
+            <div
+              v-else
+              class="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center"
+            >
+              <FileText class="text-muted-foreground/50 h-10 w-10" />
+              <div class="space-y-1">
+                <h3 class="text-base font-medium">
+                  {{ vaultStore.isVaultWorkspace ? '当前仓库还没有文件' : '草稿区还没有内容' }}
+                </h3>
+                <p class="text-muted-foreground max-w-md text-sm">
+                  {{ vaultStore.isVaultWorkspace
+                    ? '新建 Markdown 文件开始写作，文件会直接保存到本地仓库。'
+                    : '草稿只保存在当前浏览器中，之后可以保存到仓库。' }}
+                </p>
+              </div>
+              <div class="flex flex-wrap justify-center gap-2">
+                <Button size="sm" @click="vaultStore.requestCreateDialog('file')">
+                  <PlusSquare class="mr-1.5 h-4 w-4" />
+                  新建文件
+                </Button>
+                <Button size="sm" variant="outline" @click="vaultStore.requestCreateDialog('folder')">
+                  <FolderPlus class="mr-1.5 h-4 w-4" />
+                  新建文件夹
+                </Button>
               </div>
             </div>
             <CssEditor class="order-2 flex-1" />

@@ -336,20 +336,6 @@ export const useStore = defineStore(`store`, () => {
     return result
   }
 
-  function createStarterPost(): Post {
-    return {
-      id: uuid(),
-      title: `Markdown语法`,
-      content: DEFAULT_CONTENT,
-      path: `Markdown语法`,
-      history: [
-        { datetime: new Date().toLocaleString(`zh-cn`), content: DEFAULT_CONTENT },
-      ],
-      createDatetime: new Date(),
-      updateDatetime: new Date(),
-    }
-  }
-
   function readNamespaceSnapshot(namespace: string): WorkspaceSnapshot {
     const storedPosts = parseStoredJson<any[]>(localStorage.getItem(workspaceKey(namespace, `posts`)), [])
     const recents = parseStoredJson<RecentItem[]>(localStorage.getItem(workspaceKey(namespace, `recent_posts`)), [])
@@ -450,17 +436,14 @@ export const useStore = defineStore(`store`, () => {
     rawEditor.clearHistory?.()
   }
 
-  function loadWorkspace(namespace: string, options: { seedDrafts?: boolean } = {}) {
+  function loadWorkspace(namespace: string) {
     if (!isHydratingWorkspace && hasLoadedWorkspace) {
       persistWorkspace()
     }
     isHydratingWorkspace = true
     workspaceNamespace.value = namespace
     const snapshot = readNamespaceSnapshot(namespace)
-    let nextPosts = sanitizeLoadedPosts(snapshot.posts)
-    if (options.seedDrafts && namespace === DRAFTS_NAMESPACE && nextPosts.length === 0) {
-      nextPosts = [createStarterPost()]
-    }
+    const nextPosts = sanitizeLoadedPosts(snapshot.posts)
     posts.value = nextPosts
     currentPostId.value = pickValidCurrentId(nextPosts, snapshot.currentPostId)
     const postIds = new Set(nextPosts.map(post => post.id))
@@ -751,9 +734,16 @@ export const useStore = defineStore(`store`, () => {
 
   // 格式化文档
   const formatContent = () => {
-    formatDoc(editor.value!.getValue()).then((doc) => {
-      posts.value[currentPostIndex.value].content = doc
-      toRaw(editor.value!).setValue(doc)
+    if (!editor.value) {
+      return
+    }
+    formatDoc(editor.value.getValue()).then((doc) => {
+      const post = getPostById(currentPostId.value)
+      if (!post || post.isFolder || !editor.value) {
+        return
+      }
+      post.content = doc
+      toRaw(editor.value).setValue(doc)
     })
   }
 
@@ -887,7 +877,15 @@ export const useStore = defineStore(`store`, () => {
       isMacCodeBlock: isMacCodeBlock.value,
     })
 
-    const raw = editor.value!.getValue()
+    if (!editor.value) {
+      output.value = ``
+      titleList.value = []
+      readingTime.chars = 0
+      readingTime.words = 0
+      readingTime.minutes = 0
+      return
+    }
+    const raw = editor.value.getValue()
     const { html: baseHtml, readingTime: readingTimeResult } = renderMarkdown(raw, renderer)
     readingTime.chars = raw.length
     readingTime.words = readingTimeResult.words
@@ -1206,15 +1204,26 @@ export const useStore = defineStore(`store`, () => {
 
   // 导出编辑器内容为 HTML，并且下载到本地
   const exportEditorContent2HTML = () => {
-    exportHTML(primaryColor.value, posts.value[currentPostIndex.value].title)
-    document.querySelector(`#output`)!.innerHTML = output.value
+    const post = getPostById(currentPostId.value)
+    if (!post || post.isFolder) {
+      return
+    }
+    exportHTML(primaryColor.value, post.title)
+    const outputEl = document.querySelector(`#output`)
+    if (outputEl) {
+      outputEl.innerHTML = output.value
+    }
   }
 
   async function export2HTML(emit: any) {
+    const post = getPostById(currentPostId.value)
+    if (!post || post.isFolder) {
+      return
+    }
     const htmlExportStore = useHTMLExportStore()
     htmlExportStore.start()
     try {
-      const title = posts.value[currentPostIndex.value].title
+      const title = post.title
       const fullHtml = await copy(`outhtml`, emit)
       downloadFile(fullHtml as string, `${sanitizeTitle(title)}.html`, `text/html`)
     }
@@ -1229,12 +1238,20 @@ export const useStore = defineStore(`store`, () => {
 
   // 导出编辑器内容为无样式 HTML
   const exportEditorContent2PureHTML = () => {
-    exportPureHTML(editor.value!.getValue(), posts.value[currentPostIndex.value].title)
+    const post = getPostById(currentPostId.value)
+    if (!editor.value || !post || post.isFolder) {
+      return
+    }
+    exportPureHTML(editor.value.getValue(), post.title)
   }
 
   // 下载卡片
   const downloadAsCardImage = async () => {
-    const el = document.querySelector<HTMLElement>(`#output-wrapper>.preview`)!
+    const post = getPostById(currentPostId.value)
+    const el = document.querySelector<HTMLElement>(`#output-wrapper>.preview`)
+    if (!el || !post || post.isFolder) {
+      return
+    }
     const url = await toPng(el, {
       backgroundColor: isDark.value ? `` : `#fff`,
       skipFonts: true,
@@ -1244,11 +1261,15 @@ export const useStore = defineStore(`store`, () => {
       },
     })
 
-    downloadFile(url, `${sanitizeTitle(posts.value[currentPostIndex.value].title)}.png`, `image/png`)
+    downloadFile(url, `${sanitizeTitle(post.title)}.png`, `image/png`)
   }
 
   // 导出编辑器内容为 PDF
   async function export2PDF(emit: any) {
+    const post = getPostById(currentPostId.value)
+    if (!post || post.isFolder) {
+      return
+    }
     // 放入拷贝 html 的逻辑代码
     const pdfExportStore = usePDFExportStore()
     pdfExportStore.start()
@@ -1273,30 +1294,46 @@ export const useStore = defineStore(`store`, () => {
 
   // 导出编辑器内容到本地
   const exportEditorContent2MD = () => {
-    downloadMD(editor.value!.getValue(), posts.value[currentPostIndex.value].title)
+    const post = getPostById(currentPostId.value)
+    if (!editor.value || !post || post.isFolder) {
+      return
+    }
+    downloadMD(editor.value.getValue(), post.title)
   }
 
   // 导入默认文档
   const importDefaultContent = () => {
-    toRaw(editor.value!).setValue(DEFAULT_CONTENT)
+    if (!editor.value) {
+      return
+    }
+    toRaw(editor.value).setValue(DEFAULT_CONTENT)
     toast.success(`文档已重置`)
   }
 
   // 清空内容
   const clearContent = () => {
-    toRaw(editor.value!).setValue(``)
+    if (!editor.value) {
+      return
+    }
+    toRaw(editor.value).setValue(``)
     toast.success(`内容已清空`)
   }
 
   const copyToClipboard = async () => {
-    const selectedText = editor.value!.getSelection()
+    if (!editor.value) {
+      return
+    }
+    const selectedText = editor.value.getSelection()
     copyPlain(selectedText)
   }
 
   const pasteFromClipboard = async () => {
+    if (!editor.value) {
+      return
+    }
     try {
       const text = await navigator.clipboard.readText()
-      editor.value!.replaceSelection(text)
+      editor.value.replaceSelection(text)
     }
     catch (error) {
       console.log(`粘贴失败`, error)
@@ -1342,7 +1379,7 @@ export const useStore = defineStore(`store`, () => {
     get() {
       const idx = currentPostIndex.value
       return pdfTitle.value === undefined
-        ? posts.value[idx].title
+        ? (posts.value[idx]?.title ?? ``)
         : pdfTitle.value
     },
     set(val: string) {

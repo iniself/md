@@ -5,6 +5,7 @@ import type { Post } from '@/stores'
 import { useStore } from '@/stores'
 import type {
   VaultFileMeta,
+  VaultFolderNode,
   VaultFsNode,
   VaultRecord,
   VaultStatus,
@@ -97,6 +98,7 @@ export const useVaultStore = defineStore(`vault`, () => {
   const saveAsDialogOpen = ref(false)
   const saveDraftDialogOpen = ref(false)
   const saveDraftDialogDraftId = ref<string | null>(null)
+  const createDialogRequest = ref<{ mode: 'file' | 'folder', parentId: string | null, nonce: number } | null>(null)
   const conflict = ref<VaultConflict | null>(null)
   const draftCount = ref(0)
 
@@ -316,19 +318,6 @@ export const useVaultStore = defineStore(`vault`, () => {
     }
   }
 
-  async function ensureVaultHasDocument(handle: FileSystemDirectoryHandle, vaultId: string): Promise<void> {
-    const tree = await scanVaultTree(handle)
-    const hasMarkdown = (nodes: VaultFsNode[]): boolean => {
-      return nodes.some(node => node.type === `file` || (node.children ? hasMarkdown(node.children) : false))
-    }
-    if (hasMarkdown(tree)) {
-      return
-    }
-    await writeVaultFile(handle, `未命名.md`, `# 未命名\n`)
-    toast.info(`仓库中没有 Markdown 文件，已创建 未命名.md`)
-    console.info(`Initialized first markdown file for vault ${vaultId}`)
-  }
-
   async function ensureVaultMetadata(record: VaultRecord) {
     try {
       const meta = await readVaultMeta(record.handle)
@@ -393,7 +382,6 @@ export const useVaultStore = defineStore(`vault`, () => {
         handle,
       }
       await ensureVaultMetadata(record)
-      await ensureVaultHasDocument(handle, id)
 
       const store = useStore()
       const namespace = vaultNamespace(id)
@@ -465,7 +453,7 @@ export const useVaultStore = defineStore(`vault`, () => {
         // Desktop shells will receive native file-system support in a later phase.
         if (!isFileSystemAPISupported.value || store.isElectron || store.isTauri) {
           workspace.value = { kind: `drafts` }
-          store.loadWorkspace(DRAFTS_NAMESPACE, { seedDrafts: true })
+          store.loadWorkspace(DRAFTS_NAMESPACE)
           gate.value = `ready`
           return
         }
@@ -551,7 +539,7 @@ export const useVaultStore = defineStore(`vault`, () => {
     await flushBeforeSwitch()
     const store = useStore()
     workspace.value = { kind: `drafts` }
-    store.loadWorkspace(DRAFTS_NAMESPACE, { seedDrafts: true })
+    store.loadWorkspace(DRAFTS_NAMESPACE)
     updateDraftCount()
     gate.value = `ready`
     gateError.value = ``
@@ -696,6 +684,58 @@ export const useVaultStore = defineStore(`vault`, () => {
     }
   }
 
+  async function getVaultFolderTree(
+    vaultId: string,
+    options: { requestPermission?: boolean } = {},
+  ): Promise<{ ok: boolean, status: VaultStatus, tree: VaultFolderNode[] }> {
+    const summary = vaults.value.find(vault => vault.id === vaultId)
+    const handle = handles.get(vaultId)
+    if (!summary || !handle) {
+      return { ok: false, status: `missing`, tree: [] }
+    }
+    try {
+      let status = await checkHandleStatus({ handle })
+      if (status === `missing`) {
+        updateVaultStatus(vaultId, `missing`)
+        return { ok: false, status, tree: [] }
+      }
+      if (status === `needs-permission`) {
+        if (!options.requestPermission) {
+          updateVaultStatus(vaultId, `needs-permission`)
+          return { ok: false, status, tree: [] }
+        }
+        const permission = await handle.requestPermission({ mode: `readwrite` })
+        if (permission !== `granted`) {
+          updateVaultStatus(vaultId, `needs-permission`)
+          return { ok: false, status: `needs-permission`, tree: [] }
+        }
+        status = `ready`
+      }
+
+      const rawTree = await scanVaultTree(handle)
+      const filterFolders = (nodes: VaultFsNode[]): VaultFolderNode[] => {
+        return nodes
+          .filter(node => node.type === `directory`)
+          .map(node => ({
+            name: node.name,
+            path: node.path,
+            children: filterFolders(node.children ?? []),
+          }))
+      }
+      updateVaultStatus(vaultId, `ready`)
+      return { ok: true, status, tree: filterFolders(rawTree) }
+    }
+    catch (error: any) {
+      console.error(`Failed to load vault folder tree:`, error)
+      if (error?.name === `NotFoundError`) {
+        updateVaultStatus(vaultId, `missing`)
+        return { ok: false, status: `missing`, tree: [] }
+      }
+      updateVaultStatus(vaultId, `error`)
+      return { ok: false, status: `error`, tree: [] }
+    }
+  }
+
   async function relinkVault(id: string) {
     if (isBusy.value) {
       return false
@@ -801,15 +841,9 @@ export const useVaultStore = defineStore(`vault`, () => {
           }
         }
       }
-      let nextPosts = await buildVaultPosts(handle, vaultId, store.posts, {
+      const nextPosts = await buildVaultPosts(handle, vaultId, store.posts, {
         aliases: alias,
       })
-      if (!nextPosts.some(post => !post.isFolder)) {
-        await ensureVaultHasDocument(handle, vaultId)
-        nextPosts = await buildVaultPosts(handle, vaultId, store.posts, {
-          aliases: alias,
-        })
-      }
       let resolvedPreferredId = preferredId
       if (options.selectPath) {
         const selected = nextPosts.find(post => !post.isFolder && post.filePath === options.selectPath)
@@ -1056,9 +1090,6 @@ export const useVaultStore = defineStore(`vault`, () => {
 
     if (workspace.value.kind === `drafts`) {
       store.delPost(id)
-      if (!store.posts.some(post => !post.isFolder)) {
-        store.addPost(`未命名`, null)
-      }
       updateDraftCount()
       toast.success(`已删除`)
       return true
@@ -1219,6 +1250,14 @@ export const useVaultStore = defineStore(`vault`, () => {
       console.error(`Failed to save current post:`, error)
       toast.error(`保存失败: ${error?.message ?? `未知错误`}`)
       return false
+    }
+  }
+
+  function requestCreateDialog(mode: 'file' | 'folder' = `file`, parentId: string | null = null) {
+    createDialogRequest.value = {
+      mode,
+      parentId,
+      nonce: Date.now() + Math.random(),
     }
   }
 
@@ -1611,6 +1650,7 @@ export const useVaultStore = defineStore(`vault`, () => {
     saveAsDialogOpen,
     saveDraftDialogOpen,
     saveDraftDialogDraftId,
+    createDialogRequest,
     conflict,
     draftCount,
     isFileSystemAPISupported,
@@ -1624,6 +1664,7 @@ export const useVaultStore = defineStore(`vault`, () => {
     enterDrafts,
     pickVaultDirectory,
     addPickedVault,
+    getVaultFolderTree,
     relinkVault,
     removeVault,
     refreshCurrent,
@@ -1636,6 +1677,7 @@ export const useVaultStore = defineStore(`vault`, () => {
     writePostContent,
     saveCurrentPost,
     saveAsCurrentPost,
+    requestCreateDialog,
     openSaveDraftDialog,
     getDraftSuggestedFolderPath,
     saveDraftToVault,

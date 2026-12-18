@@ -34,3 +34,9 @@ export interface WorkspaceTreeNode {
   type: `directory` | `file`
   children?: WorkspaceTreeNode[]
 }
+
+export interface VaultFolderNode {
+  name: string
+  path: string
+  children: VaultFolderNode[]
+}
