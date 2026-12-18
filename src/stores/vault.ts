@@ -101,6 +101,10 @@ export const useVaultStore = defineStore(`vault`, () => {
   const createDialogRequest = ref<{ mode: 'file' | 'folder', parentId: string | null, nonce: number } | null>(null)
   const conflict = ref<VaultConflict | null>(null)
   const draftCount = ref(0)
+  const postSaveStates = ref<Record<string, `dirty` | `saving` | `error`>>({})
+  const postSaveErrors = ref<Record<string, string>>({})
+  const savedNoticePostId = ref<string | null>(null)
+  let savedNoticeTimer: ReturnType<typeof setTimeout> | null = null
 
   const handles = new Map<string, FileSystemDirectoryHandle>()
   const diskBaselines = new Map<string, string>()
@@ -174,6 +178,108 @@ export const useVaultStore = defineStore(`vault`, () => {
     const target = vaults.value.find(vault => vault.id === id)
     if (target) {
       target.status = status
+    }
+  }
+
+  function clearSavedNoticeTimer() {
+    if (savedNoticeTimer) {
+      clearTimeout(savedNoticeTimer)
+      savedNoticeTimer = null
+    }
+  }
+
+  function removePostSaveError(postId: string) {
+    if (!(postId in postSaveErrors.value)) {
+      return
+    }
+    const next = { ...postSaveErrors.value }
+    delete next[postId]
+    postSaveErrors.value = next
+  }
+
+  function removePostSaveState(postId: string) {
+    if (!(postId in postSaveStates.value)) {
+      return
+    }
+    const next = { ...postSaveStates.value }
+    delete next[postId]
+    postSaveStates.value = next
+  }
+
+  function markPostDirty(postId: string) {
+    if (!postId) {
+      return
+    }
+    clearSavedNoticeTimer()
+    savedNoticePostId.value = null
+    postSaveStates.value = { ...postSaveStates.value, [postId]: `dirty` }
+    removePostSaveError(postId)
+  }
+
+  function markPostSaving(postId: string) {
+    if (!postId) {
+      return
+    }
+    clearSavedNoticeTimer()
+    savedNoticePostId.value = null
+    postSaveStates.value = { ...postSaveStates.value, [postId]: `saving` }
+  }
+
+  function markPostSaved(postId: string) {
+    if (!postId) {
+      return
+    }
+    removePostSaveState(postId)
+    removePostSaveError(postId)
+    savedNoticePostId.value = postId
+    clearSavedNoticeTimer()
+    savedNoticeTimer = setTimeout(() => {
+      if (savedNoticePostId.value === postId) {
+        savedNoticePostId.value = null
+      }
+    }, 1400)
+  }
+
+  function markPostSaveError(postId: string, message = `保存失败`) {
+    if (!postId) {
+      return
+    }
+    clearSavedNoticeTimer()
+    savedNoticePostId.value = null
+    postSaveStates.value = { ...postSaveStates.value, [postId]: `error` }
+    postSaveErrors.value = { ...postSaveErrors.value, [postId]: message }
+  }
+
+  function clearPostSaveState(postId: string) {
+    removePostSaveState(postId)
+    removePostSaveError(postId)
+    if (savedNoticePostId.value === postId) {
+      savedNoticePostId.value = null
+    }
+  }
+
+  function hasUnsavedChanges() {
+    return Object.keys(postSaveStates.value).length > 0
+  }
+
+  function pruneSaveStates(validPostIds: Set<string>) {
+    const nextStates: Record<string, `dirty` | `saving` | `error`> = {}
+    for (const [postId, state] of Object.entries(postSaveStates.value)) {
+      if (validPostIds.has(postId)) {
+        nextStates[postId] = state
+      }
+    }
+    postSaveStates.value = nextStates
+
+    const nextErrors: Record<string, string> = {}
+    for (const [postId, message] of Object.entries(postSaveErrors.value)) {
+      if (validPostIds.has(postId)) {
+        nextErrors[postId] = message
+      }
+    }
+    postSaveErrors.value = nextErrors
+    if (savedNoticePostId.value && !validPostIds.has(savedNoticePostId.value)) {
+      savedNoticePostId.value = null
     }
   }
 
@@ -397,6 +503,7 @@ export const useVaultStore = defineStore(`vault`, () => {
 
       workspace.value = { kind: `vault`, vaultId: id }
       conflict.value = null
+      savedNoticePostId.value = null
       store.loadWorkspace(namespace)
       const selectedPost = options.selectPath
         ? nextPosts.find(post => !post.isFolder && post.filePath === options.selectPath)
@@ -544,6 +651,7 @@ export const useVaultStore = defineStore(`vault`, () => {
     gate.value = `ready`
     gateError.value = ``
     conflict.value = null
+    savedNoticePostId.value = null
     return true
   }
 
@@ -871,6 +979,7 @@ export const useVaultStore = defineStore(`vault`, () => {
         }
       }
       store.replaceWorkspacePosts(nextPosts, resolvedPreferredId)
+      pruneSaveStates(new Set(nextPosts.map(post => post.id)))
       return true
     }
     catch (error: any) {
@@ -1200,15 +1309,19 @@ export const useVaultStore = defineStore(`vault`, () => {
     if (!handle) {
       return false
     }
+    markPostSaving(post.id)
     try {
       await writeVaultFile(handle, post.filePath, content)
       post.updateDatetime = new Date()
       diskBaselines.set(`${workspace.value.vaultId}:${post.filePath}`, content)
+      markPostSaved(post.id)
       return true
     }
     catch (error: any) {
       console.error(`Failed to write vault file:`, error)
-      toast.error(`保存文件失败: ${error?.message ?? `未知错误`}`)
+      const message = error?.message ?? `未知错误`
+      markPostSaveError(post.id, message)
+      toast.error(`保存文件失败: ${message}`)
       return false
     }
   }
@@ -1225,30 +1338,37 @@ export const useVaultStore = defineStore(`vault`, () => {
     }
     const handle = getCurrentVaultHandle()
     if (!handle) {
+      markPostSaveError(post.id, `仓库不可用`)
       return false
     }
+    markPostSaving(post.id)
     try {
       let permission = await handle.queryPermission({ mode: `readwrite` })
       if (permission !== `granted`) {
         permission = await handle.requestPermission({ mode: `readwrite` })
       }
       if (permission !== `granted`) {
+        markPostSaveError(post.id, `没有仓库写入权限`)
         toast.error(`没有仓库写入权限`)
         return false
       }
       const content = post.content || ``
       if (!post.filePath) {
+        markPostSaveError(post.id, `缺少文件路径`)
         return false
       }
       await writeVaultFile(handle, post.filePath, content)
       diskBaselines.set(`${workspace.value.vaultId}:${post.filePath}`, content)
       post.updateDatetime = new Date()
+      markPostSaved(post.id)
       toast.success(`已保存到 ${post.filePath}`)
       return true
     }
     catch (error: any) {
       console.error(`Failed to save current post:`, error)
-      toast.error(`保存失败: ${error?.message ?? `未知错误`}`)
+      const message = error?.message ?? `未知错误`
+      markPostSaveError(post.id, message)
+      toast.error(`保存失败: ${message}`)
       return false
     }
   }
@@ -1417,6 +1537,7 @@ export const useVaultStore = defineStore(`vault`, () => {
         toast.error(`目标路径已存在`)
         return false
       }
+      markPostSaving(post.id)
       await writeVaultFile(handle, targetPath, post.content)
       const oldPath = post.filePath
       try {
@@ -1428,12 +1549,15 @@ export const useVaultStore = defineStore(`vault`, () => {
       diskBaselines.delete(`${workspace.value.vaultId}:${oldPath}`)
       const aliases = new Map([[oldPath, targetPath]])
       await refreshVault({ aliases, preferredId: post.id, selectPath: targetPath })
+      markPostSaved(store.currentPostId)
       toast.success(`已另存为 ${targetPath}`)
       return true
     }
     catch (error: any) {
       console.error(`Failed to save as:`, error)
-      toast.error(`另存失败: ${error?.message ?? `未知错误`}`)
+      const message = error?.message ?? `未知错误`
+      markPostSaveError(post.id, message)
+      toast.error(`另存失败: ${message}`)
       return false
     }
     finally {
@@ -1535,6 +1659,7 @@ export const useVaultStore = defineStore(`vault`, () => {
       if (post.filePath) {
         diskBaselines.set(`${workspace.value.vaultId}:${post.filePath}`, current.diskContent)
       }
+      markPostSaved(post.id)
       toast.success(`已载入磁盘内容`)
     }
     conflict.value = null
@@ -1653,6 +1778,9 @@ export const useVaultStore = defineStore(`vault`, () => {
     createDialogRequest,
     conflict,
     draftCount,
+    postSaveStates,
+    postSaveErrors,
+    savedNoticePostId,
     isFileSystemAPISupported,
     isVaultWorkspace,
     isDraftsWorkspace,
@@ -1685,6 +1813,12 @@ export const useVaultStore = defineStore(`vault`, () => {
     acceptDiskVersion,
     keepLocalVersion,
     clearConflict,
+    markPostDirty,
+    markPostSaving,
+    markPostSaved,
+    markPostSaveError,
+    clearPostSaveState,
+    hasUnsavedChanges,
     updateDraftCount,
     expandAll,
     collapseAll,

@@ -39,6 +39,7 @@ export function useFolderFileSync() {
     if (!vaultStore.isVaultWorkspace || vaultStore.conflict) {
       return
     }
+    vaultStore.markPostDirty(postId)
     pendingWrites.set(postId, content)
     if (timer) {
       clearTimeout(timer)
@@ -85,10 +86,20 @@ export function useFolderFileSync() {
   }
   document.addEventListener(`visibilitychange`, handleVisibilityChange)
 
+  const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+    if (pendingWrites.size === 0 && !vaultStore.hasUnsavedChanges() && !vaultStore.conflict) {
+      return
+    }
+    event.preventDefault()
+    event.returnValue = ``
+  }
+  window.addEventListener(`beforeunload`, handleBeforeUnload)
+
   onBeforeUnmount(() => {
     void flushPendingWrite()
     removeSwitchHandler()
     document.removeEventListener(`visibilitychange`, handleVisibilityChange)
+    window.removeEventListener(`beforeunload`, handleBeforeUnload)
   })
 
   return {

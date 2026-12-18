@@ -1,10 +1,43 @@
 <script setup lang="ts">
-import { BookOpenText, Clock, Columns2, Eye, Monitor, PenLine, Pilcrow, Smartphone, Type } from 'lucide-vue-next'
+import { BookOpenText, Clock, Columns2, Eye, Monitor, PenLine, Pilcrow, Smartphone, TriangleAlert, Type } from 'lucide-vue-next'
 import { ctrlSign, shiftSign } from '@/config'
 import { useStore } from '@/stores'
+import { useVaultStore } from '@/stores/vault'
 
 const store = useStore()
+const vaultStore = useVaultStore()
 const { readingTime, viewMode, isMobile, previewDevice } = storeToRefs(store)
+
+const currentPost = computed(() => store.getPostById(store.currentPostId))
+
+const saveIndicator = computed<{
+  kind: `error` | `conflict`
+  label: string
+  message?: string
+} | null>(() => {
+  const post = currentPost.value
+  if (!post || post.isFolder || vaultStore.isDraftsWorkspace) {
+    return null
+  }
+  if (vaultStore.conflict?.postId === post.id) {
+    return { kind: `conflict`, label: `内容冲突` }
+  }
+  const state = vaultStore.postSaveStates[post.id]
+  if (state === `error`) {
+    return {
+      kind: `error`,
+      label: `保存失败，点击重试`,
+      message: vaultStore.postSaveErrors[post.id] || `保存失败`,
+    }
+  }
+  return null
+})
+
+function retrySave() {
+  if (saveIndicator.value?.kind === `error`) {
+    void vaultStore.saveCurrentPost()
+  }
+}
 
 const stats = computed(() => [
   { icon: Pilcrow, value: readingTime.value.words, tooltip: `词数` },
@@ -54,13 +87,37 @@ const showDeviceToggle = computed(() => viewMode.value !== `edit` && !isMobile.v
   >
     <TooltipProvider :delay-duration="300">
       <!-- 左侧 -->
-      <div class="max-w-[50%] flex shrink-0 items-center gap-2 overflow-hidden sm:gap-3">
-        <div class="tabular-nums flex items-center gap-1">
-          <BookOpenText class="size-3 opacity-60" />
+      <div class="max-w-[60%] min-w-0 flex shrink-0 items-center gap-2 overflow-hidden sm:gap-3">
+        <div class="tabular-nums min-w-0 flex items-center gap-1">
+          <BookOpenText class="size-3 shrink-0 opacity-60" />
           <span class="truncate">
-            {{ store.getPostById(store.currentPostId)?.title }}
+            {{ currentPost?.title }}
           </span>
         </div>
+        <Tooltip v-if="saveIndicator">
+          <TooltipTrigger as-child>
+            <button
+              v-if="saveIndicator.kind === 'error'"
+              type="button"
+              class="text-destructive flex shrink-0 cursor-pointer items-center gap-1 hover:underline"
+              :title="saveIndicator.message"
+              @click="retrySave"
+            >
+              <TriangleAlert class="size-3" />
+              <span>{{ saveIndicator.label }}</span>
+            </button>
+            <span
+              v-else
+              class="flex shrink-0 items-center gap-1 whitespace-nowrap text-amber-600 dark:text-amber-400"
+            >
+              <span class="h-1.5 w-1.5 rounded-full bg-amber-500" />
+              <span class="hidden sm:inline">{{ saveIndicator.label }}</span>
+            </span>
+          </TooltipTrigger>
+          <TooltipContent side="top" :side-offset="6" class="text-muted-foreground text-xs">
+            <span>{{ saveIndicator.message || saveIndicator.label }}</span>
+          </TooltipContent>
+        </Tooltip>
       </div>
 
       <!-- 右侧：统计信息 -->

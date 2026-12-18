@@ -91,6 +91,13 @@ function handleNodeDrop(post: TreeNode) {
   }
   props.handleDrop(post.id)
 }
+
+function getSaveState(post: TreeNode) {
+  if (post.isFolder || !post.vaultId) {
+    return ``
+  }
+  return vaultStore.postSaveStates[post.id] ?? ``
+}
 </script>
 
 <template>
@@ -131,7 +138,7 @@ function handleNodeDrop(post: TreeNode) {
       <TooltipProvider :delay-duration="200">
         <Tooltip>
           <TooltipTrigger as-child>
-            <span class="line-clamp-1 flex items-center gap-1.5">
+            <span class="min-w-0 flex flex-1 items-center gap-1.5">
               <template v-if="post.isFolder">
                 <FolderOpen v-if="!post.collapsed && isHasChild(post.id)" class="inline size-4 shrink-0" />
                 <Folder v-else class="inline size-4 shrink-0" />
@@ -139,6 +146,14 @@ function handleNodeDrop(post: TreeNode) {
               <Paperclip v-else-if="post.vaultId" class="inline size-4 shrink-0" />
               <FileText v-else class="inline size-4 shrink-0" />
               <span class="truncate">{{ post.title }}</span>
+              <span
+                v-if="getSaveState(post)"
+                class="ml-auto h-1.5 w-1.5 shrink-0 rounded-full"
+                :class="getSaveState(post) === 'error'
+                  ? 'bg-destructive'
+                  : 'bg-amber-500 animate-pulse'"
+                :title="getSaveState(post) === 'error' ? '保存失败' : '未保存'"
+              />
             </span>
           </TooltipTrigger>
           <TooltipContent side="bottom">
