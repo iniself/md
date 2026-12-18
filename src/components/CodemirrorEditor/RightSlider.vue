@@ -483,12 +483,6 @@ const formatOptions = ref<Format[]>([`rgb`, `hex`, `hsl`, `hsv`])
         </div>
       </div>
       <div class="space-y-2">
-        <h2>保存到文件</h2>
-        <p class="text-muted-foreground text-xs leading-relaxed">
-          仓库内的文档会在编辑后自动写回对应的本地文件；草稿区只保存在当前浏览器中。
-        </p>
-      </div>
-      <div class="space-y-2">
         <h2>自定义 CSS 面板</h2>
         <div class="grid grid-cols-5 justify-items-center gap-2">
           <Button
