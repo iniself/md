@@ -44,7 +44,15 @@ export type VaultGateState = `loading` | `onboarding` | `needs-permission` | `ch
 
 const DRAFTS_NAMESPACE = `drafts`
 const ACTIVE_VAULT_KEY = addPrefix(`vault_active_id`)
+const ACTIVE_WORKSPACE_KEY = addPrefix(`active_workspace`)
 const IGNORED_NAME_CHARS = /[\\/:*?"<>|]/
+
+function setActiveWorkspaceStorage(workspace: VaultWorkspace) {
+  localStorage.setItem(
+    ACTIVE_WORKSPACE_KEY,
+    workspace.kind === `drafts` ? `drafts` : `vault:${workspace.vaultId}`,
+  )
+}
 
 function vaultNamespace(id: string) {
   return `vault__${id}`
@@ -502,6 +510,7 @@ export const useVaultStore = defineStore(`vault`, () => {
       summary.lastOpenedAt = record.lastOpenedAt
 
       workspace.value = { kind: `vault`, vaultId: id }
+      setActiveWorkspaceStorage(workspace.value)
       conflict.value = null
       savedNoticePostId.value = null
       store.loadWorkspace(namespace)
@@ -560,7 +569,18 @@ export const useVaultStore = defineStore(`vault`, () => {
         // Desktop shells will receive native file-system support in a later phase.
         if (!isFileSystemAPISupported.value || store.isElectron || store.isTauri) {
           workspace.value = { kind: `drafts` }
+          setActiveWorkspaceStorage(workspace.value)
           store.loadWorkspace(DRAFTS_NAMESPACE)
+          updateDraftCount()
+          gate.value = `ready`
+          return
+        }
+
+        const activeWorkspaceRaw = localStorage.getItem(ACTIVE_WORKSPACE_KEY) || ``
+        if (activeWorkspaceRaw === `drafts`) {
+          workspace.value = { kind: `drafts` }
+          store.loadWorkspace(DRAFTS_NAMESPACE)
+          updateDraftCount()
           gate.value = `ready`
           return
         }
@@ -570,7 +590,9 @@ export const useVaultStore = defineStore(`vault`, () => {
           return
         }
 
-        const activeId = localStorage.getItem(ACTIVE_VAULT_KEY) || ``
+        const activeId = activeWorkspaceRaw.startsWith(`vault:`)
+          ? activeWorkspaceRaw.slice(`vault:`.length)
+          : (localStorage.getItem(ACTIVE_VAULT_KEY) || ``)
         const activeVault = activeId ? vaults.value.find(vault => vault.id === activeId) : undefined
         if (!activeVault) {
           gate.value = `chooser`
@@ -646,6 +668,7 @@ export const useVaultStore = defineStore(`vault`, () => {
     await flushBeforeSwitch()
     const store = useStore()
     workspace.value = { kind: `drafts` }
+    setActiveWorkspaceStorage(workspace.value)
     store.loadWorkspace(DRAFTS_NAMESPACE)
     updateDraftCount()
     gate.value = `ready`
@@ -905,6 +928,9 @@ export const useVaultStore = defineStore(`vault`, () => {
       vaults.value = vaults.value.filter(vault => vault.id !== id)
       if (localStorage.getItem(ACTIVE_VAULT_KEY) === id) {
         localStorage.removeItem(ACTIVE_VAULT_KEY)
+      }
+      if (localStorage.getItem(ACTIVE_WORKSPACE_KEY) === `vault:${id}`) {
+        localStorage.removeItem(ACTIVE_WORKSPACE_KEY)
       }
       if (pendingVaultId.value === id) {
         pendingVaultId.value = null
