@@ -39,6 +39,25 @@ const commandRef = ref<any>(null)
 
 const commandGroup = [
   {
+    label: '切换工作区',
+    description: '切换到本地仓库或草稿区',
+    icon: FolderOpen,
+    kbd: [],
+    keepOpen: true,
+    action: () => {
+      openWorkspaceView()
+    },
+  },
+  {
+    label: '刷新当前工作区',
+    description: '重新扫描仓库文件或刷新草稿列表',
+    icon: RefreshCw,
+    kbd: [],
+    action: () => {
+      void vaultStore.refreshCurrent()
+    },
+  },
+  {
     label: '导出 .pdf',
     description: '导出内容成 pdf 文件',
     icon: FileText,
@@ -82,34 +101,6 @@ const commandGroup = [
     kbd: [],
     action: () => {
       store.exportEditorContent2MD()
-    },
-  },
-  {
-    label: '刷新当前工作区',
-    description: '重新扫描仓库文件或刷新草稿列表',
-    icon: RefreshCw,
-    kbd: [],
-    action: () => {
-      void vaultStore.refreshCurrent()
-    },
-  },
-  {
-    label: '进入草稿区',
-    description: '切换到只保存在浏览器中的草稿',
-    icon: FileText,
-    kbd: [],
-    action: () => {
-      void vaultStore.enterDrafts()
-    },
-  },
-  {
-    label: '切换仓库',
-    description: '切换到本地仓库或草稿区',
-    icon: FolderOpen,
-    kbd: [],
-    keepOpen: true,
-    action: () => {
-      openWorkspaceView()
     },
   },
 ]
