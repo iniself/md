@@ -1782,9 +1782,10 @@ export const useVaultStore = defineStore(`vault`, () => {
   }
 
   function setConflict(post: Post, diskContent: string) {
+    const fileName = post.filePath?.split(`/`).pop() || `${post.title}.md`
     const diff = createTwoFilesPatch(
-      `当前编辑器内容`,
-      `磁盘文件（外部修改）`,
+      fileName,
+      fileName,
       post.content || ``,
       diskContent,
     )

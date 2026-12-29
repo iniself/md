@@ -894,6 +894,10 @@ async function handleSelectPost(postId: string) {
         <DialogTitle>文件已被外部修改</DialogTitle>
         <DialogDescription>使用磁盘文件会替换编辑器内容；保留当前内容会覆盖磁盘文件。</DialogDescription>
       </DialogHeader>
+      <div class="text-muted-foreground grid grid-cols-2 gap-2 px-2 text-xs font-medium">
+        <span>当前编辑器内容</span>
+        <span>磁盘文件（外部修改）</span>
+      </div>
       <div class="overflow-auto">
         <DiffViewer
           v-if="vaultStore.conflict"
