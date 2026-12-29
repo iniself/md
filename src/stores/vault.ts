@@ -32,7 +32,7 @@ import {
   writeVaultFile,
   writeVaultMeta,
 } from '@/utils/vaultFs'
-import { hydrateVaultHandle, isVaultFsSupported, pickVaultDirectoryHandle } from '@/utils/vaultFsAdapter'
+import { hydrateVaultHandle, isVaultFsSupported, pickVaultDirectoryHandle, subscribeVaultFsChanges } from '@/utils/vaultFsAdapter'
 import { migrateLegacyData } from '@/utils/vaultMigration'
 
 export interface VaultConflict {
@@ -119,6 +119,10 @@ export const useVaultStore = defineStore(`vault`, () => {
   const diskBaselines = new Map<string, string>()
   const beforeSwitchHandlers = new Set<() => Promise<void> | void>()
   let initPromise: Promise<void> | null = null
+  let stopVaultFsWatcher: (() => void | Promise<void>) | null = null
+  let externalReconcileTimer: ReturnType<typeof setTimeout> | null = null
+  let isReconcilingExternal = false
+  let pendingExternalReconcile = false
 
   const isFileSystemAPISupported = computed(() => {
     return isVaultFsSupported()
@@ -289,6 +293,123 @@ export const useVaultStore = defineStore(`vault`, () => {
     postSaveErrors.value = nextErrors
     if (savedNoticePostId.value && !validPostIds.has(savedNoticePostId.value)) {
       savedNoticePostId.value = null
+    }
+  }
+
+  async function stopVaultWatcher() {
+    if (externalReconcileTimer) {
+      clearTimeout(externalReconcileTimer)
+      externalReconcileTimer = null
+    }
+    const cleanup = stopVaultFsWatcher
+    stopVaultFsWatcher = null
+    if (cleanup) {
+      try {
+        await cleanup()
+      }
+      catch (error) {
+        console.error(`Failed to stop vault filesystem watcher:`, error)
+      }
+    }
+  }
+
+  async function startVaultWatcher() {
+    await stopVaultWatcher()
+    const handle: any = getCurrentVaultHandle()
+    if (!handle?.__docsplusPath) {
+      return
+    }
+    try {
+      stopVaultFsWatcher = await subscribeVaultFsChanges(handle, () => {
+        scheduleExternalReconcile()
+      })
+    }
+    catch (error) {
+      console.error(`Failed to start vault filesystem watcher:`, error)
+    }
+  }
+
+  function getWorkspaceTreeSignature() {
+    const store = useStore()
+    return store.posts
+      .filter(post => !!post.filePath)
+      .map(post => `${post.isFolder ? `d` : `f`}:${post.filePath}`)
+      .sort()
+      .join(`\n`)
+  }
+
+  function getDiskTreeSignature(nodes: VaultFsNode[], prefix = ``): string[] {
+    const result: string[] = []
+    for (const node of nodes) {
+      const path = prefix ? `${prefix}/${node.name}` : node.name
+      result.push(`${node.type === `directory` ? `d` : `f`}:${path}`)
+      if (node.children?.length) {
+        result.push(...getDiskTreeSignature(node.children, path))
+      }
+    }
+    return result
+  }
+
+  function scheduleExternalReconcile() {
+    if (externalReconcileTimer) {
+      clearTimeout(externalReconcileTimer)
+    }
+    externalReconcileTimer = setTimeout(() => {
+      externalReconcileTimer = null
+      void reconcileExternalChanges()
+    }, 350)
+  }
+
+  async function reconcileExternalChanges() {
+    if (isReconcilingExternal) {
+      pendingExternalReconcile = true
+      return
+    }
+    if (gate.value !== `ready` || workspace.value.kind !== `vault` || conflict.value || isBusy.value) {
+      return
+    }
+    const handle = getCurrentVaultHandle()
+    if (!handle) {
+      return
+    }
+    isReconcilingExternal = true
+    try {
+      await flushBeforeSwitch()
+      await checkCurrentExternalChange({ silent: true })
+      if (conflict.value) {
+        return
+      }
+
+      let diskNodes: VaultFsNode[]
+      try {
+        diskNodes = await scanVaultTree(handle)
+      }
+      catch (error: any) {
+        if (error?.name === `NotFoundError`) {
+          const vaultId = workspace.value.kind === `vault` ? workspace.value.vaultId : ``
+          if (vaultId) {
+            updateVaultStatus(vaultId, `missing`)
+          }
+        }
+        return
+      }
+      const diskSignature = getDiskTreeSignature(diskNodes).sort().join(`\n`)
+      if (diskSignature !== getWorkspaceTreeSignature()) {
+        if (isBusy.value || conflict.value) {
+          return
+        }
+        await refreshVault()
+      }
+    }
+    catch (error) {
+      console.error(`Failed to reconcile external vault changes:`, error)
+    }
+    finally {
+      isReconcilingExternal = false
+      if (pendingExternalReconcile) {
+        pendingExternalReconcile = false
+        scheduleExternalReconcile()
+      }
     }
   }
 
@@ -525,6 +646,7 @@ export const useVaultStore = defineStore(`vault`, () => {
       updateVaultStatus(id, `ready`)
       pendingVaultId.value = null
       gateError.value = ``
+      await startVaultWatcher()
       return true
     }
     catch (error: any) {
@@ -672,6 +794,7 @@ export const useVaultStore = defineStore(`vault`, () => {
   }
 
   async function enterDraftsInternal() {
+    await stopVaultWatcher()
     await flushBeforeSwitch()
     const store = useStore()
     workspace.value = { kind: `drafts` }
@@ -1695,6 +1818,7 @@ export const useVaultStore = defineStore(`vault`, () => {
       toast.success(`已载入磁盘内容`)
     }
     conflict.value = null
+    scheduleExternalReconcile()
   }
 
   async function keepLocalVersion() {
@@ -1712,6 +1836,7 @@ export const useVaultStore = defineStore(`vault`, () => {
       }
     }
     conflict.value = null
+    scheduleExternalReconcile()
   }
 
   function expandAll() {
@@ -1775,7 +1900,7 @@ export const useVaultStore = defineStore(`vault`, () => {
         clearTimeout(timer)
       }
       timer = setTimeout(() => {
-        checkCurrentExternalChange({ silent: true })
+        void reconcileExternalChanges()
       }, 300)
     }
     const onVisibility = () => {
@@ -1845,6 +1970,7 @@ export const useVaultStore = defineStore(`vault`, () => {
     acceptDiskVersion,
     keepLocalVersion,
     clearConflict,
+    reconcileExternalChanges,
     markPostDirty,
     markPostSaving,
     markPostSaved,

@@ -278,6 +278,50 @@ export function hydrateVaultHandle(handle: any): FileSystemDirectoryHandle {
   return handle as FileSystemDirectoryHandle
 }
 
+export async function subscribeVaultFsChanges(
+  root: any,
+  onChange: () => void,
+): Promise<(() => void | Promise<void>) | null> {
+  const path = root?.__docsplusPath
+  if (typeof path !== `string` || !path) {
+    return null
+  }
+
+  if (isElectronBridgeAvailable()) {
+    const api = (window as any).electronAPI.vaultFs
+    if (!api.onChanged || !api.watchDirectory) {
+      return null
+    }
+    api.onChanged(onChange)
+    const watching = await api.watchDirectory(path)
+    if (!watching) {
+      api.offChanged?.()
+      return null
+    }
+    return () => {
+      api.offChanged?.()
+      void api.unwatchDirectory?.()
+    }
+  }
+
+  if (isTauriBridgeAvailable()) {
+    const eventApi = (window as any).__TAURI__?.event
+    if (!eventApi?.listen) {
+      return null
+    }
+    const unlisten = await eventApi.listen(`vault-fs-changed`, () => {
+      onChange()
+    })
+    await invokeTauri(`vault_fs_watch`, { path })
+    return async () => {
+      await unlisten()
+      await invokeTauri(`vault_fs_stop_watch`).catch(() => {})
+    }
+  }
+
+  return null
+}
+
 export async function pickVaultDirectoryHandle(): Promise<FileSystemDirectoryHandle | null> {
   const bridge = getDesktopBridge()
   if (bridge) {
