@@ -25,17 +25,15 @@ import {
 } from '@/components/ui/menubar'
 import { useCustomConfirmDialog } from '@/composables/useCustomConfirmDialog'
 import { useVaultPicker } from '@/composables/useVaultPicker'
-import { useStore } from '@/stores'
 import { useVaultStore } from '@/stores/vault'
 import type { VaultSummary } from '@/types/vault'
 
-const store = useStore()
 const vaultStore = useVaultStore()
 const { pickVault, dialog: pickerDialog } = useVaultPicker()
 const { confirm, dialog: confirmDialog } = useCustomConfirmDialog()
 
 const canUseVault = computed(() => {
-  return vaultStore.isFileSystemAPISupported && !store.isElectron && !store.isTauri
+  return vaultStore.isFileSystemAPISupported
 })
 
 async function handleSwitch(vault: VaultSummary) {

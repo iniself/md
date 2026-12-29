@@ -32,6 +32,7 @@ import {
   writeVaultFile,
   writeVaultMeta,
 } from '@/utils/vaultFs'
+import { hydrateVaultHandle, isVaultFsSupported, pickVaultDirectoryHandle } from '@/utils/vaultFsAdapter'
 import { migrateLegacyData } from '@/utils/vaultMigration'
 
 export interface VaultConflict {
@@ -120,7 +121,7 @@ export const useVaultStore = defineStore(`vault`, () => {
   let initPromise: Promise<void> | null = null
 
   const isFileSystemAPISupported = computed(() => {
-    return typeof window !== `undefined` && `showDirectoryPicker` in window
+    return isVaultFsSupported()
   })
 
   const isVaultWorkspace = computed(() => workspace.value.kind === `vault`)
@@ -487,14 +488,17 @@ export const useVaultStore = defineStore(`vault`, () => {
       }
 
       const records = await getAllVaultRecords()
-      const record = records.find(item => item.id === id) ?? {
-        schemaVersion: 1,
-        id: summary.id,
-        name: summary.name,
-        createdAt: summary.createdAt,
-        lastOpenedAt: summary.lastOpenedAt,
-        handle,
-      }
+      const storedRecord = records.find(item => item.id === id)
+      const record: VaultRecord = storedRecord
+        ? { ...storedRecord, handle }
+        : {
+            schemaVersion: 1,
+            id: summary.id,
+            name: summary.name,
+            createdAt: summary.createdAt,
+            lastOpenedAt: summary.lastOpenedAt,
+            handle,
+          }
       await ensureVaultMetadata(record)
 
       const store = useStore()
@@ -546,10 +550,14 @@ export const useVaultStore = defineStore(`vault`, () => {
       gate.value = `loading`
       try {
         await migrateLegacyData()
-        const records = await getAllVaultRecords().catch((error) => {
+        const rawRecords = await getAllVaultRecords().catch((error) => {
           console.error(`Failed to read vault records:`, error)
           return [] as VaultRecord[]
         })
+        const records = rawRecords.map(record => ({
+          ...record,
+          handle: hydrateVaultHandle(record.handle),
+        }))
         handles.clear()
         for (const record of records) {
           handles.set(record.id, record.handle)
@@ -566,8 +574,7 @@ export const useVaultStore = defineStore(`vault`, () => {
         updateDraftCount()
 
         const store = useStore()
-        // Desktop shells will receive native file-system support in a later phase.
-        if (!isFileSystemAPISupported.value || store.isElectron || store.isTauri) {
+        if (!isFileSystemAPISupported.value) {
           workspace.value = { kind: `drafts` }
           setActiveWorkspaceStorage(workspace.value)
           store.loadWorkspace(DRAFTS_NAMESPACE)
@@ -693,16 +700,15 @@ export const useVaultStore = defineStore(`vault`, () => {
 
   async function pickVaultDirectory(): Promise<{ handle: FileSystemDirectoryHandle, meta: VaultFileMeta | null } | null> {
     if (!isFileSystemAPISupported.value) {
-      toast.error(`您的浏览器不支持 File System Access API`)
+      toast.error(`当前环境不支持本地文件系统访问`)
       return null
     }
     try {
       isBusy.value = true
-      const handle = await window.showDirectoryPicker({
-        mode: `readwrite`,
-        id: `docsplus-vault`,
-        startIn: `documents`,
-      })
+      const handle = await pickVaultDirectoryHandle()
+      if (!handle) {
+        return null
+      }
       let permission = await handle.queryPermission({ mode: `readwrite` })
       if (permission !== `granted`) {
         permission = await handle.requestPermission({ mode: `readwrite` })
