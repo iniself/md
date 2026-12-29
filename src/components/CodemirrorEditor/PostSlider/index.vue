@@ -891,8 +891,8 @@ async function handleSelectPost(postId: string) {
   <Dialog v-model:open="conflictDialogOpen">
     <DialogContent class="max-h-[80vh] max-w-[80vw] w-full overflow-auto">
       <DialogHeader>
-        <DialogTitle>注意！</DialogTitle>
-        <DialogDescription>文件和内容需要同步</DialogDescription>
+        <DialogTitle>文件已被外部修改</DialogTitle>
+        <DialogDescription>使用磁盘文件会替换编辑器内容；保留当前内容会覆盖磁盘文件。</DialogDescription>
       </DialogHeader>
       <div class="overflow-auto">
         <DiffViewer
@@ -902,10 +902,10 @@ async function handleSelectPost(postId: string) {
       </div>
       <DialogFooter>
         <Button variant="default" @click="vaultStore.acceptDiskVersion()">
-          从文件同步
+          使用磁盘文件
         </Button>
         <Button variant="destructive" @click="vaultStore.keepLocalVersion()">
-          保存到文件
+          保留当前内容
         </Button>
       </DialogFooter>
     </DialogContent>

@@ -1783,8 +1783,8 @@ export const useVaultStore = defineStore(`vault`, () => {
 
   function setConflict(post: Post, diskContent: string) {
     const diff = createTwoFilesPatch(
-      `当前内容`,
-      `磁盘文件`,
+      `当前编辑器内容`,
+      `磁盘文件（外部修改）`,
       post.content || ``,
       diskContent,
     )
