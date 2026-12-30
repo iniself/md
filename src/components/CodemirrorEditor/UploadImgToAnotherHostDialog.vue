@@ -11,30 +11,6 @@ const emit = defineEmits([`migrateImage`])
 const displayStore = useDisplayStore()
 const store = useStore()
 
-// local
-const localSchema = toTypedSchema(yup.object({
-  port: yup.string(),
-  imagePath: yup.string(),
-}))
-
-const localConfig = ref(localStorage.getItem(`localConfig`)
-  ? JSON.parse(localStorage.getItem(`localConfig`)!)
-  : { port: ``, imagePath: `` })
-
-function localSubmit(formValues: any) {
-  if (store.isElectron && (window as any).electronAPI) {
-    (window as any).electronAPI.setLocalImageArgs(formValues)
-  }
-
-  if (store.isTauri && (window as any).__TAURI__) {
-    (window as any).__TAURI__.core.invoke(`set_local_image_args`, { path: formValues.imagePath, port: formValues.port })
-  }
-
-  localStorage.setItem(`localConfig`, JSON.stringify(formValues))
-  localConfig.value = formValues
-  toast.success(`保存成功`)
-}
-
 // github
 const githubSchema = toTypedSchema(yup.object({
   repo: yup.string().required(`GitHub 仓库不能为空`),
@@ -463,35 +439,6 @@ function emitUploads() {
           <p class="text-muted-foreground text-sm leading-relaxed">
             图片会保存到当前打开仓库的 <code>assets/</code> 目录，并在 Markdown 中写入相对路径（仅桌面端仓库工作区可用）。
           </p>
-        </TabsContent>
-
-        <TabsContent value="local">
-          <Form :validation-schema="localSchema" :initial-values="localConfig" @submit="localSubmit">
-            <Field v-slot="{ field, errorMessage }" name="port">
-              <FormItem label="端口" :error="errorMessage">
-                <Input
-                  v-bind="field"
-                  v-model="field.value"
-                  placeholder="如：8092，可不填，默认 8092"
-                />
-              </FormItem>
-            </Field>
-
-            <Field v-slot="{ field, errorMessage }" name="imagePath">
-              <FormItem label="图片存储路径" :error="errorMessage">
-                <Input
-                  v-bind="field"
-                  v-model="field.value"
-                  placeholder="默认用户目录下的 docs-images"
-                />
-              </FormItem>
-            </Field>
-            <FormItem>
-              <Button type="submit">
-                保存配置
-              </Button>
-            </FormItem>
-          </Form>
         </TabsContent>
 
         <TabsContent value="github">
