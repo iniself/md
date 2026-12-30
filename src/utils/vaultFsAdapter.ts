@@ -74,6 +74,24 @@ export async function getLegacyLocalImageDir(): Promise<string | null> {
   return null
 }
 
+export async function getDraftAssetsDir(): Promise<string | null> {
+  if (isElectronBridgeAvailable()) {
+    return await (window as any).electronAPI.vaultFs.draftAssetsDir?.() ?? null
+  }
+  if (isTauriBridgeAvailable()) {
+    return await invokeTauri<string>(`vault_fs_draft_assets_dir`)
+  }
+  return null
+}
+
+export async function writeDesktopBinaryFile(targetPath: string, bytes: Uint8Array): Promise<boolean> {
+  const bridge = getDesktopBridge()
+  if (!bridge) {
+    return false
+  }
+  return await bridge.writeBase64(targetPath, bytesToBase64(bytes))
+}
+
 export async function desktopPathExists(targetPath: string): Promise<boolean> {
   const bridge = getDesktopBridge()
   if (!bridge) {

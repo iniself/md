@@ -45,7 +45,7 @@ const hasCurrentPost = computed(() => !!currentPost.value && !currentPost.value.
 
 async function decoratePreviewImages() {
   await nextTick()
-  if (!vaultStore.isVaultWorkspace) {
+  if (!vaultStore.isVaultWorkspace && !vaultStore.isDraftsWorkspace) {
     return
   }
   const outputEl = document.querySelector(`#output`)
@@ -179,7 +179,9 @@ async function onPreviewIMGMenu(imgEl: HTMLImageElement) {
   try {
     const vaultSrc = imgEl.getAttribute(`data-vault-src`)
     if (vaultSrc) {
-      const file = await vaultStore.readVaultImageFile(vaultSrc)
+      const file = vaultSrc.startsWith(`draft-assets/`)
+        ? await vaultStore.readDraftAssetFile(vaultSrc)
+        : await vaultStore.readVaultImageFile(vaultSrc)
       if (!file) {
         toast.error(`获取图片失败，请手动操作`)
         return

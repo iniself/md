@@ -34,7 +34,7 @@ import {
   writeVaultFile,
   writeVaultMeta,
 } from '@/utils/vaultFs'
-import { desktopPathExists, getLegacyLocalImageDir, hydrateVaultHandle, isDesktopVaultFsSupported, isVaultFsSupported, pickVaultDirectoryHandle, readDesktopBinaryFile, resolveDesktopChildPath, subscribeVaultFsChanges, toVaultAssetUrl } from '@/utils/vaultFsAdapter'
+import { desktopPathExists, getDraftAssetsDir, getLegacyLocalImageDir, hydrateVaultHandle, isDesktopVaultFsSupported, isVaultFsSupported, pickVaultDirectoryHandle, readDesktopBinaryFile, resolveDesktopChildPath, subscribeVaultFsChanges, toVaultAssetUrl, writeDesktopBinaryFile } from '@/utils/vaultFsAdapter'
 import { migrateLegacyData } from '@/utils/vaultMigration'
 
 export interface VaultConflict {
@@ -122,8 +122,10 @@ export const useVaultStore = defineStore(`vault`, () => {
   let legacyMigrationPlan: {
     vaultId: string
     oldRoot: string
-    entries: Array<{ filePath: string, url: string, relPath: string }>
+    draftScanned: boolean
+    entries: Array<{ source: `vault` | `draft`, filePath?: string, postId?: string, url: string, relPath: string }>
   } | null = null
+  let draftAssetsDirCache: string | null | undefined
   const postSaveStates = ref<Record<string, `dirty` | `saving` | `error`>>({})
   const postSaveErrors = ref<Record<string, string>>({})
   const savedNoticePostId = ref<string | null>(null)
@@ -312,17 +314,55 @@ export const useVaultStore = defineStore(`vault`, () => {
     }
   }
 
-  function decorateVaultImages(root: ParentNode) {
-    if (workspace.value.kind !== `vault` || !isDesktopVaultFsSupported()) {
+  async function readDraftAssetFile(relativePath: string): Promise<File | null> {
+    const root = await getDraftAssetsRoot()
+    if (!root) {
+      return null
+    }
+    const cleanPath = normalizeVaultPath(relativePath.replace(/^draft-assets\//, ``))
+    const absolutePath = resolveDesktopChildPath(root, cleanPath)
+    const bytes = await readDesktopBinaryFile(absolutePath)
+    if (!bytes) {
+      return null
+    }
+    const name = cleanPath.split(`/`).pop() || `image.png`
+    return new File([bytes], name, { type: getImageMime(name) })
+  }
+
+  async function decorateVaultImages(root: ParentNode) {
+    if (!isDesktopVaultFsSupported()) {
       return
     }
-    const images = root.querySelectorAll(`img`)
-    for (const img of Array.from(images)) {
+    const images = Array.from(root.querySelectorAll(`img`))
+    if (workspace.value.kind === `vault`) {
+      for (const img of images) {
+        const original = img.getAttribute(`data-vault-src`) || img.getAttribute(`src`) || ``
+        if (!original || /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(original)) {
+          continue
+        }
+        const url = getVaultImageDisplayUrl(original)
+        if (!url) {
+          continue
+        }
+        img.setAttribute(`data-vault-src`, original)
+        img.setAttribute(`src`, url)
+      }
+      return
+    }
+    if (workspace.value.kind !== `drafts`) {
+      return
+    }
+    const draftRoot = await getDraftAssetsRoot()
+    if (!draftRoot) {
+      return
+    }
+    for (const img of images) {
       const original = img.getAttribute(`data-vault-src`) || img.getAttribute(`src`) || ``
-      if (!original || /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(original)) {
+      if (!original || !original.startsWith(`draft-assets/`)) {
         continue
       }
-      const url = getVaultImageDisplayUrl(original)
+      const cleanPath = normalizeVaultPath(original.replace(/^draft-assets\//, ``))
+      const url = toVaultAssetUrl(resolveDesktopChildPath(draftRoot, cleanPath))
       if (!url) {
         continue
       }
@@ -457,22 +497,22 @@ export const useVaultStore = defineStore(`vault`, () => {
     }
   }
 
+  const LEGACY_DRAFT_MIGRATION_KEY = addPrefix(`legacy_local_image_migration_draft_v1`)
+  const LEGACY_URL_REGEX = /http:\/\/127\.0\.0\.1:\d+\/static\/([^\s)"'<>]+)/g
+
   function legacyMigrationMarkerKey(vaultId: string) {
     return addPrefix(`legacy_local_image_migration_v1_${vaultId}`)
   }
 
-  async function detectLegacyImageMigration(vaultId: string) {
-    if (!isDesktopVaultFsSupported()) {
-      return
+  async function getDraftAssetsRoot() {
+    if (draftAssetsDirCache !== undefined) {
+      return draftAssetsDirCache
     }
-    const markerKey = legacyMigrationMarkerKey(vaultId)
-    if (localStorage.getItem(markerKey) === `done`) {
-      return
-    }
-    const handle = handles.get(vaultId)
-    if (!handle) {
-      return
-    }
+    draftAssetsDirCache = await getDraftAssetsDir()
+    return draftAssetsDirCache
+  }
+
+  async function resolveLegacyLocalImageRoot() {
     let oldRoot = ``
     try {
       const legacyConfig = JSON.parse(localStorage.getItem(`localConfig`) || `{}`)
@@ -484,53 +524,138 @@ export const useVaultStore = defineStore(`vault`, () => {
     if (!oldRoot) {
       oldRoot = await getLegacyLocalImageDir() || ``
     }
+    return oldRoot
+  }
+
+  async function collectLegacyDraftEntries() {
+    const store = useStore()
+    const snapshot = store.readNamespaceSnapshot(DRAFTS_NAMESPACE)
+    const entries: Array<{ source: `draft`, postId: string, url: string, relPath: string }> = []
+    for (const post of snapshot.posts) {
+      if (post.isFolder) {
+        continue
+      }
+      for (const match of (post.content || ``).matchAll(LEGACY_URL_REGEX)) {
+        const url = match[0]
+        const relPath = match[1]
+        if (entries.some(entry => entry.postId === post.id && entry.url === url)) {
+          continue
+        }
+        entries.push({ source: `draft`, postId: post.id, url, relPath })
+      }
+    }
+    return entries
+  }
+
+  async function detectLegacyImageMigration(vaultId: string) {
+    if (!isDesktopVaultFsSupported()) {
+      return
+    }
+    const markerKey = legacyMigrationMarkerKey(vaultId)
+    const vaultAlreadyDone = localStorage.getItem(markerKey) === `done`
+    const draftAlreadyDone = localStorage.getItem(LEGACY_DRAFT_MIGRATION_KEY) === `done`
+    if (vaultAlreadyDone && draftAlreadyDone) {
+      return
+    }
+    const handle = handles.get(vaultId)
+    if (!handle) {
+      return
+    }
+    const oldRoot = await resolveLegacyLocalImageRoot()
     if (!oldRoot) {
       return
     }
     if (!(await desktopPathExists(oldRoot))) {
       localStorage.setItem(markerKey, `done`)
+      localStorage.setItem(LEGACY_DRAFT_MIGRATION_KEY, `done`)
       return
     }
 
     const store = useStore()
-    const legacyUrlRegex = /http:\/\/127\.0\.0\.1:\d+\/static\/([^\s)"'<>]+)/g
-    const entries: Array<{ filePath: string, url: string, relPath: string }> = []
-    for (const post of store.posts) {
-      if (post.isFolder || !post.filePath) {
-        continue
-      }
-      let content = ``
-      try {
-        content = await readVaultFile(handle, post.filePath)
-      }
-      catch {
-        continue
-      }
-      const matches = [...content.matchAll(legacyUrlRegex)]
-      for (const match of matches) {
-        const url = match[0]
-        const relPath = match[1]
-        if (entries.some(entry => entry.filePath === post.filePath && entry.url === url)) {
+    const entries: Array<{ source: `vault` | `draft`, filePath?: string, postId?: string, url: string, relPath: string }> = []
+    if (!vaultAlreadyDone) {
+      for (const post of store.posts) {
+        if (post.isFolder || !post.filePath) {
           continue
         }
-        entries.push({ filePath: post.filePath, url, relPath })
+        let content = ``
+        try {
+          content = await readVaultFile(handle, post.filePath)
+        }
+        catch {
+          continue
+        }
+        for (const match of content.matchAll(LEGACY_URL_REGEX)) {
+          const url = match[0]
+          const relPath = match[1]
+          if (entries.some(entry => entry.source === `vault` && entry.filePath === post.filePath && entry.url === url)) {
+            continue
+          }
+          entries.push({ source: `vault`, filePath: post.filePath, url, relPath })
+        }
       }
+    }
+    if (!draftAlreadyDone) {
+      entries.push(...await collectLegacyDraftEntries())
     }
 
     if (entries.length === 0) {
       localStorage.setItem(markerKey, `done`)
+      localStorage.setItem(LEGACY_DRAFT_MIGRATION_KEY, `done`)
       return
     }
-    localStorage.setItem(markerKey, `pending`)
+    if (!vaultAlreadyDone) {
+      localStorage.setItem(markerKey, `pending`)
+    }
+    if (!draftAlreadyDone) {
+      localStorage.setItem(LEGACY_DRAFT_MIGRATION_KEY, `pending`)
+    }
     legacyMigrationPlan = {
       vaultId,
       oldRoot: oldRoot.replace(/[\\/]+$/, ``),
+      draftScanned: !draftAlreadyDone,
       entries,
     }
     legacyImageMigration.value = {
       phase: `prompt`,
       vaultId,
       total: entries.length,
+      processed: 0,
+      failed: 0,
+    }
+  }
+
+  async function detectLegacyDraftImageMigration() {
+    if (!isDesktopVaultFsSupported() || legacyImageMigration.value) {
+      return
+    }
+    if (localStorage.getItem(LEGACY_DRAFT_MIGRATION_KEY) === `done`) {
+      return
+    }
+    const oldRoot = await resolveLegacyLocalImageRoot()
+    if (!oldRoot) {
+      return
+    }
+    if (!(await desktopPathExists(oldRoot))) {
+      localStorage.setItem(LEGACY_DRAFT_MIGRATION_KEY, `done`)
+      return
+    }
+    const draftEntries = await collectLegacyDraftEntries()
+    if (draftEntries.length === 0) {
+      localStorage.setItem(LEGACY_DRAFT_MIGRATION_KEY, `done`)
+      return
+    }
+    localStorage.setItem(LEGACY_DRAFT_MIGRATION_KEY, `pending`)
+    legacyMigrationPlan = {
+      vaultId: ``,
+      oldRoot: oldRoot.replace(/[\\/]+$/, ``),
+      draftScanned: true,
+      entries: draftEntries,
+    }
+    legacyImageMigration.value = {
+      phase: `prompt`,
+      vaultId: ``,
+      total: draftEntries.length,
       processed: 0,
       failed: 0,
     }
@@ -547,14 +672,27 @@ export const useVaultStore = defineStore(`vault`, () => {
     if (!plan || legacyImageMigration.value?.phase !== `prompt`) {
       return
     }
-    const handle = handles.get(plan.vaultId)
-    if (!handle) {
+    const handle = plan.vaultId ? handles.get(plan.vaultId) : null
+    if (plan.entries.some(entry => entry.source === `vault`) && !handle) {
       return
     }
     updateLegacyMigrationState({ phase: `running`, processed: 0, failed: 0 })
     try {
-      const changedFiles = new Map<string, string>()
-      const originalFiles = new Map<string, string>()
+      const store = useStore()
+      const changedVaultFiles = new Map<string, string>()
+      const originalVaultFiles = new Map<string, string>()
+      const changedDraftContents = new Map<string, string>()
+      const originalDraftContents = new Map<string, string>()
+      if (plan.entries.some(entry => entry.source === `draft`)) {
+        const snapshot = store.readNamespaceSnapshot(DRAFTS_NAMESPACE)
+        for (const post of snapshot.posts) {
+          if (!post.isFolder) {
+            originalDraftContents.set(post.id, post.content || ``)
+          }
+        }
+      }
+      let draftAssetsRoot: string | null = null
+
       for (const entry of plan.entries) {
         const oldImagePath = `${plan.oldRoot}/${entry.relPath.replace(/^\/+/, ``)}`
         const bytes = await readDesktopBinaryFile(oldImagePath)
@@ -562,14 +700,27 @@ export const useVaultStore = defineStore(`vault`, () => {
           updateLegacyMigrationState({ failed: legacyImageMigration.value!.failed + 1, processed: legacyImageMigration.value!.processed + 1 })
           continue
         }
-        const targetPath = joinVaultPath(`assets`, entry.relPath)
         try {
-          await writeVaultBinaryFile(handle, targetPath, bytes)
-          if (!originalFiles.has(entry.filePath)) {
-            originalFiles.set(entry.filePath, await readVaultFile(handle, entry.filePath))
+          if (entry.source === `vault` && handle && entry.filePath) {
+            const targetPath = joinVaultPath(`assets`, entry.relPath)
+            await writeVaultBinaryFile(handle, targetPath, bytes)
+            if (!originalVaultFiles.has(entry.filePath)) {
+              originalVaultFiles.set(entry.filePath, await readVaultFile(handle, entry.filePath))
+            }
+            const currentContent = changedVaultFiles.get(entry.filePath) ?? originalVaultFiles.get(entry.filePath) ?? ``
+            changedVaultFiles.set(entry.filePath, currentContent.split(entry.url).join(targetPath))
           }
-          const currentContent = changedFiles.get(entry.filePath) ?? originalFiles.get(entry.filePath) ?? ``
-          changedFiles.set(entry.filePath, currentContent.split(entry.url).join(targetPath))
+          else if (entry.source === `draft` && entry.postId) {
+            draftAssetsRoot = draftAssetsRoot ?? await getDraftAssetsRoot()
+            if (!draftAssetsRoot) {
+              throw new Error(`draft assets directory unavailable`)
+            }
+            const relativeTarget = normalizeVaultPath(`draft-assets/${entry.relPath}`)
+            const absoluteTarget = resolveDesktopChildPath(draftAssetsRoot, relativeTarget)
+            await writeDesktopBinaryFile(absoluteTarget, new Uint8Array(bytes))
+            const currentContent = changedDraftContents.get(entry.postId) ?? originalDraftContents.get(entry.postId) ?? ``
+            changedDraftContents.set(entry.postId, currentContent.split(entry.url).join(relativeTarget))
+          }
         }
         catch (error) {
           console.error(`Failed to migrate legacy image:`, entry.url, error)
@@ -578,16 +729,47 @@ export const useVaultStore = defineStore(`vault`, () => {
         updateLegacyMigrationState({ processed: legacyImageMigration.value!.processed + 1 })
       }
 
-      for (const [filePath, content] of changedFiles) {
-        await writeVaultFile(handle, filePath, content)
+      if (handle) {
+        for (const [filePath, content] of changedVaultFiles) {
+          await writeVaultFile(handle, filePath, content)
+        }
       }
-      localStorage.setItem(legacyMigrationMarkerKey(plan.vaultId), `done`)
+      if (changedDraftContents.size > 0) {
+        const snapshot = store.readNamespaceSnapshot(DRAFTS_NAMESPACE)
+        const updatedPosts = snapshot.posts.map((post) => {
+          const content = changedDraftContents.get(post.id)
+          return content === undefined ? post : { ...post, content }
+        })
+        store.writeNamespaceSnapshot(DRAFTS_NAMESPACE, {
+          ...snapshot,
+          posts: updatedPosts,
+        })
+        if (workspace.value.kind === `drafts`) {
+          for (const [postId, content] of changedDraftContents) {
+            store.syncFileToPost(postId, content)
+          }
+          store.persistWorkspace()
+          updateDraftCount()
+        }
+      }
+
+      if (plan.vaultId) {
+        localStorage.setItem(legacyMigrationMarkerKey(plan.vaultId), `done`)
+      }
+      if (plan.draftScanned) {
+        localStorage.setItem(LEGACY_DRAFT_MIGRATION_KEY, `done`)
+      }
       updateLegacyMigrationState({ phase: `done` })
-      await refreshVault()
+      if (handle && changedVaultFiles.size > 0) {
+        await refreshVault()
+      }
     }
     catch (error) {
       console.error(`Legacy image migration failed:`, error)
-      localStorage.setItem(legacyMigrationMarkerKey(plan.vaultId), `pending`)
+      if (plan.vaultId) {
+        localStorage.setItem(legacyMigrationMarkerKey(plan.vaultId), `pending`)
+      }
+      localStorage.setItem(LEGACY_DRAFT_MIGRATION_KEY, `pending`)
       toast.error(`旧本地图床图片迁移失败`)
       legacyImageMigration.value = null
     }
@@ -596,7 +778,12 @@ export const useVaultStore = defineStore(`vault`, () => {
   function deferLegacyImageMigration() {
     const plan = legacyMigrationPlan
     if (plan) {
-      localStorage.setItem(legacyMigrationMarkerKey(plan.vaultId), `pending`)
+      if (plan.vaultId) {
+        localStorage.setItem(legacyMigrationMarkerKey(plan.vaultId), `pending`)
+      }
+      if (plan.draftScanned) {
+        localStorage.setItem(LEGACY_DRAFT_MIGRATION_KEY, `pending`)
+      }
     }
     legacyImageMigration.value = null
     legacyMigrationPlan = null
@@ -1100,6 +1287,7 @@ export const useVaultStore = defineStore(`vault`, () => {
     gateError.value = ``
     conflict.value = null
     savedNoticePostId.value = null
+    void detectLegacyDraftImageMigration()
     return true
   }
 
@@ -1913,7 +2101,24 @@ export const useVaultStore = defineStore(`vault`, () => {
 
       const fileName = ensureMarkdownExtension(draftPost.title)
       const available = await resolveAvailablePath(handle, folderPath, fileName, `file`)
-      await writeVaultFile(handle, available.path, draftPost.content || ``)
+      let contentToSave = draftPost.content || ``
+      const draftAssetRegex = /draft-assets\/([^\s)"'<>]+)/g
+      const draftAssetPaths = [...new Set([...contentToSave.matchAll(draftAssetRegex)].map(match => match[1]))]
+      if (draftAssetPaths.length > 0) {
+        const draftRoot = await getDraftAssetsRoot()
+        if (draftRoot) {
+          for (const relPath of draftAssetPaths) {
+            const bytes = await readDesktopBinaryFile(resolveDesktopChildPath(draftRoot, relPath))
+            if (!bytes) {
+              continue
+            }
+            const vaultAssetPath = joinVaultPath(`assets`, relPath)
+            await writeVaultBinaryFile(handle, vaultAssetPath, new Uint8Array(bytes))
+            contentToSave = contentToSave.split(`draft-assets/${relPath}`).join(vaultAssetPath)
+          }
+        }
+      }
+      await writeVaultFile(handle, available.path, contentToSave)
 
       // Remove the draft after a successful write, then switch to the vault.
       if (workspace.value.kind === `drafts`) {
@@ -2275,6 +2480,7 @@ export const useVaultStore = defineStore(`vault`, () => {
     hasUnsavedChanges,
     saveVaultImage,
     readVaultImageFile,
+    readDraftAssetFile,
     inlineVaultImagesInHtml,
     getVaultImageDisplayUrl,
     decorateVaultImages,
