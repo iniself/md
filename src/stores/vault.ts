@@ -216,6 +216,14 @@ export const useVaultStore = defineStore(`vault`, () => {
     return map[ext] ?? `application/octet-stream`
   }
 
+  function getDateDirName() {
+    const now = new Date()
+    const year = now.getFullYear()
+    const month = String(now.getMonth() + 1).padStart(2, `0`)
+    const day = String(now.getDate()).padStart(2, `0`)
+    return `${year}-${month}-${day}`
+  }
+
   function getImageExtension(file: File): string {
     const nameExt = file.name.split(`.`).pop()?.toLowerCase() ?? ``
     if (/^[a-z0-9]+$/.test(nameExt) && nameExt.length <= 6) {
@@ -241,7 +249,7 @@ export const useVaultStore = defineStore(`vault`, () => {
     }
     const ext = getImageExtension(file)
     const fileName = `${Date.now()}-${uuid().slice(0, 8)}.${ext}`
-    const relativePath = joinVaultPath(`assets`, fileName)
+    const relativePath = joinVaultPath(`assets`, getDateDirName(), fileName)
     const bytes = new Uint8Array(await file.arrayBuffer())
     await writeVaultBinaryFile(handle, relativePath, bytes)
     return relativePath
@@ -523,7 +531,7 @@ export const useVaultStore = defineStore(`vault`, () => {
           updateLegacyMigrationState({ failed: legacyImageMigration.value!.failed + 1, processed: legacyImageMigration.value!.processed + 1 })
           continue
         }
-        const targetPath = joinVaultPath(`assets/legacy`, entry.relPath)
+        const targetPath = joinVaultPath(`assets`, entry.relPath)
         try {
           await writeVaultBinaryFile(handle, targetPath, bytes)
           if (!originalFiles.has(entry.filePath)) {

@@ -45,7 +45,7 @@ const percent = computed(() => {
           {{ migration?.phase === 'done' ? '迁移完成' : '发现旧本地图床图片' }}
         </DialogTitle>
         <DialogDescription v-if="migration?.phase === 'prompt'">
-          发现 {{ migration.total }} 处旧本地图床图片引用，将复制到仓库 assets/legacy/ 并更新 Markdown 链接。原始图片目录不会被删除。
+          发现 {{ migration.total }} 处旧本地图床图片引用，将复制到仓库 assets/ 目录并更新 Markdown 链接。原始图片目录不会被删除。
         </DialogDescription>
         <DialogDescription v-else-if="migration?.phase === 'running'">
           正在迁移旧本地图床图片到当前仓库...
