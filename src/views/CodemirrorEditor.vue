@@ -19,6 +19,7 @@ import {
   ResizablePanelGroup,
 } from '@/components/ui/resizable'
 import { SearchTab } from '@/components/ui/search-tab'
+import LegacyImageMigrationDialog from '@/components/Vault/LegacyImageMigrationDialog.vue'
 import SaveDraftToVaultDialog from '@/components/Vault/SaveDraftToVaultDialog.vue'
 import getImgHostOptions from '@/composables/imageHostOptions'
 import { altKey, altSign, ctrlKey, ctrlSign } from '@/config'
@@ -41,6 +42,25 @@ const { editorRefresh } = store
 
 const currentPost = computed(() => store.getPostById(store.currentPostId))
 const hasCurrentPost = computed(() => !!currentPost.value && !currentPost.value.isFolder)
+
+async function decoratePreviewImages() {
+  await nextTick()
+  if (!vaultStore.isVaultWorkspace) {
+    return
+  }
+  const outputEl = document.querySelector(`#output`)
+  if (outputEl) {
+    vaultStore.decorateVaultImages(outputEl)
+  }
+}
+
+watch(output, () => {
+  void decoratePreviewImages()
+}, { flush: `post` })
+
+watch(() => vaultStore.workspace, () => {
+  void decoratePreviewImages()
+})
 
 const { toggleShowUploadImgDialog, toggleShowUploadImgToAnotherHostDialog } = displayStore
 
@@ -157,6 +177,22 @@ async function onPreviewIMGMenu(imgEl: HTMLImageElement) {
     return
   }
   try {
+    const vaultSrc = imgEl.getAttribute(`data-vault-src`)
+    if (vaultSrc) {
+      const file = await vaultStore.readVaultImageFile(vaultSrc)
+      if (!file) {
+        toast.error(`获取图片失败，请手动操作`)
+        return
+      }
+      displayStore.migrateType = `image`
+      displayStore.migrateSize = formatFileSize(file.size)
+      toggleShowUploadImgToAnotherHostDialog()
+      migrateImg.file = file
+      migrateImg.oldUrl = vaultSrc
+      migrateImg.type = 'image'
+      return
+    }
+
     const migrateImgBlob: Blob = await fetch.get(imgUrl!, {
       responseType: `blob`,
     })
@@ -370,8 +406,19 @@ function beforeUpload(file: File) {
   }
 
   // check image host
-  const imgHost = localStorage.getItem(`imgHost`) || `github`
+  let imgHost = localStorage.getItem(`imgHost`) || ((store.isElectron || store.isTauri) ? `vault` : `github`)
+  if ((store.isElectron || store.isTauri) && imgHost === `local`) {
+    imgHost = `vault`
+  }
   localStorage.setItem(`imgHost`, imgHost)
+
+  if (imgHost === `vault`) {
+    if (!vaultStore.isVaultWorkspace || !(store.isElectron || store.isTauri)) {
+      toast.error(`“仓库本地图片”需要先打开桌面端仓库`)
+      return false
+    }
+    return true
+  }
 
   const config = localStorage.getItem(`${imgHost}Config`)
   const isValidHost = imgHost === `default` || config
@@ -391,8 +438,19 @@ function beforeMigrate(file: File) {
     return false
   }
 
-  const imgMigrateHost = localStorage.getItem(`imgMigrateHost`) || `github`
+  let imgMigrateHost = localStorage.getItem(`imgMigrateHost`) || ((store.isElectron || store.isTauri) ? `vault` : `github`)
+  if ((store.isElectron || store.isTauri) && imgMigrateHost === `local`) {
+    imgMigrateHost = `vault`
+  }
   localStorage.setItem(`imgMigrateHost`, imgMigrateHost)
+
+  if (imgMigrateHost === `vault`) {
+    if (!vaultStore.isVaultWorkspace || !(store.isElectron || store.isTauri)) {
+      toast.error(`“仓库本地图片”需要先打开桌面端仓库`)
+      return false
+    }
+    return true
+  }
 
   const config = localStorage.getItem(`${imgMigrateHost}Config`)
   const isValidHost = imgMigrateHost === `default` || config
@@ -584,7 +642,10 @@ async function uploadImageReal(
     }
 
     const base64Content = await toBase64(file)
-    const url = await fileUpload(base64Content, file)
+    const imgHost = localStorage.getItem(`imgHost`)
+    const url = imgHost === `vault`
+      ? await vaultStore.saveVaultImage(file).then(path => path || Promise.reject(new Error(`保存图片到仓库失败，请确认已打开仓库`)))
+      : await fileUpload(base64Content, file)
     if (cb) {
       cb(url, base64Content)
     }
@@ -628,7 +689,10 @@ async function migrateImageReal(
     }
 
     const base64Content = await toBase64(file)
-    const url = await fileMigrate(base64Content, file)
+    const imgMigrateHost = localStorage.getItem(`imgMigrateHost`)
+    const url = imgMigrateHost === `vault`
+      ? await vaultStore.saveVaultImage(file).then(path => path || Promise.reject(new Error(`保存图片到仓库失败，请确认已打开仓库`)))
+      : await fileMigrate(base64Content, file)
     if (cb) {
       cb(url, base64Content)
     }
@@ -1446,6 +1510,7 @@ onUnmounted(() => {
       >
         <SaveAsFile v-model:open="vaultStore.saveAsDialogOpen" :post="store.posts[store.currentPostIndex]" />
         <SaveDraftToVaultDialog />
+        <LegacyImageMigrationDialog />
         <ResizablePanelGroup direction="horizontal">
           <ResizablePanel
             :default-size="10"

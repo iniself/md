@@ -131,6 +131,28 @@ export async function writeVaultFile(
   await writable.close()
 }
 
+export async function writeVaultBinaryFile(
+  root: FileSystemDirectoryHandle,
+  filePath: string,
+  content: Uint8Array | ArrayBuffer,
+): Promise<void> {
+  const { parent, name } = await getParentDirectory(root, filePath, true)
+  const handle = await parent.getFileHandle(name, { create: true })
+  const writable = await handle.createWritable()
+  await writable.write(content as any)
+  await writable.close()
+}
+
+export async function readVaultBinaryFile(
+  root: FileSystemDirectoryHandle,
+  filePath: string,
+): Promise<ArrayBuffer> {
+  const { parent, name } = await getParentDirectory(root, filePath)
+  const handle = await parent.getFileHandle(name)
+  const file = await handle.getFile()
+  return await file.arrayBuffer()
+}
+
 export async function createVaultDirectory(
   root: FileSystemDirectoryHandle,
   dirPath: string,

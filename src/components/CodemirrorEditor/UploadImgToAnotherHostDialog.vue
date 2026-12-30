@@ -342,14 +342,19 @@ function cloudinarySubmit(formValues: any) {
 
 const imgMigrateHost = ref(`github`)
 if (store.isElectron || store.isTauri) {
-  imgMigrateHost.value = `local`
+  imgMigrateHost.value = `vault`
 }
 const useMigrateCompression = ref(false)
 const activeName = ref(`migrate`)
 
 onBeforeMount(() => {
-  if (localStorage.getItem(`imgMigrateHost`)) {
-    imgMigrateHost.value = localStorage.getItem(`imgMigrateHost`)!
+  let storedHost = localStorage.getItem(`imgMigrateHost`)
+  if ((store.isElectron || store.isTauri) && (storedHost === `local` || !storedHost)) {
+    storedHost = `vault`
+    localStorage.setItem(`imgMigrateHost`, `vault`)
+  }
+  if (storedHost) {
+    imgMigrateHost.value = storedHost
   }
   else {
     localStorage.setItem(`imgMigrateHost`, imgMigrateHost.value)
@@ -452,6 +457,12 @@ function emitUploads() {
           <Button class="float-right mt-10" size="lg" @click="onMigrate">
             <ImageUp class="mr-2 h-5 w-5" />迁移！
           </Button>
+        </TabsContent>
+
+        <TabsContent value="vault">
+          <p class="text-muted-foreground text-sm leading-relaxed">
+            图片会保存到当前打开仓库的 <code>assets/</code> 目录，并在 Markdown 中写入相对路径（仅桌面端仓库工作区可用）。
+          </p>
         </TabsContent>
 
         <TabsContent value="local">

@@ -3,7 +3,7 @@ import { useStore } from '@/stores'
 function getImgHostOptions() {
   const store = useStore()
   const imageHostOptions = [
-    ...((store.isElectron || store.isTauri) ? [{ value: `local`, label: `本地图床` }] : []),
+    ...((store.isElectron || store.isTauri) ? [{ value: `vault`, label: `仓库本地图片` }] : []),
     {
       value: `default`,
       label: `默认Github`,

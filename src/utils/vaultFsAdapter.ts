@@ -64,6 +64,43 @@ export function isDesktopVaultFsSupported() {
   return isElectronBridgeAvailable() || isTauriBridgeAvailable()
 }
 
+export async function getLegacyLocalImageDir(): Promise<string | null> {
+  if (isElectronBridgeAvailable()) {
+    return await (window as any).electronAPI.vaultFs.legacyImageDir?.() ?? null
+  }
+  if (isTauriBridgeAvailable()) {
+    return await invokeTauri<string>(`vault_fs_legacy_image_dir`)
+  }
+  return null
+}
+
+export async function desktopPathExists(targetPath: string): Promise<boolean> {
+  const bridge = getDesktopBridge()
+  if (!bridge) {
+    return false
+  }
+  try {
+    return !!(await bridge.exists(targetPath))
+  }
+  catch {
+    return false
+  }
+}
+
+export async function readDesktopBinaryFile(targetPath: string): Promise<ArrayBuffer | null> {
+  const bridge = getDesktopBridge()
+  if (!bridge) {
+    return null
+  }
+  try {
+    const base64 = await bridge.readBase64(targetPath)
+    return base64ToBytes(base64).buffer
+  }
+  catch {
+    return null
+  }
+}
+
 export function isVaultFsSupported() {
   if (typeof window === `undefined`) {
     return false
@@ -76,6 +113,33 @@ function joinNativePath(base: string, name: string) {
   return base.endsWith(`/`) || base.endsWith(`\\`)
     ? `${base}${name}`
     : `${base}${separator}${name}`
+}
+
+export function resolveDesktopChildPath(rootPath: string, relativePath: string) {
+  const separator = rootPath.includes(`\\`) && !rootPath.includes(`/`) ? `\\` : `/`
+  const normalized = relativePath.replace(/\\/g, `/`).replace(/^\/+/, ``)
+  return joinNativePath(rootPath, normalized.split(`/`).join(separator))
+}
+
+export function toVaultAssetUrl(absolutePath: string): string | null {
+  if (isElectronBridgeAvailable()) {
+    return `docsplus-file://local/?path=${encodeURIComponent(absolutePath)}`
+  }
+  if (isTauriBridgeAvailable()) {
+    const convertFileSrc = (window as any).__TAURI__?.core?.convertFileSrc
+    if (typeof convertFileSrc === `function`) {
+      try {
+        return convertFileSrc(absolutePath, `docsplus`)
+      }
+      catch (error) {
+        console.warn(`convertFileSrc failed:`, error)
+      }
+    }
+    const isWindows = typeof navigator !== `undefined` && /windows/i.test(navigator.userAgent)
+    const base = isWindows ? `http://docsplus.localhost` : `docsplus://localhost`
+    return `${base}/${encodeURIComponent(absolutePath)}`
+  }
+  return null
 }
 
 function bytesToBase64(bytes: Uint8Array) {
