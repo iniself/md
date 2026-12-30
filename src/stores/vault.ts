@@ -269,18 +269,25 @@ export const useVaultStore = defineStore(`vault`, () => {
   }
 
   async function inlineVaultImagesInHtml(html: string): Promise<string> {
-    if (workspace.value.kind !== `vault` || !isDesktopVaultFsSupported() || !html.includes(`<img`)) {
+    if (!isDesktopVaultFsSupported() || !html.includes(`<img`)) {
       return html
     }
     const doc = new DOMParser().parseFromString(html, `text/html`)
     const images = Array.from(doc.querySelectorAll(`img`))
     for (const img of images) {
-      const src = img.getAttribute(`src`) || ``
-      if (!src || /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(src)) {
+      // Preview DOM may have been decorated with custom protocol URLs; prefer original path.
+      const source = img.getAttribute(`data-vault-src`) || img.getAttribute(`src`) || ``
+      if (!source) {
+        continue
+      }
+      const isDraftAsset = source.startsWith(`draft-assets/`)
+      if (!isDraftAsset && /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(source)) {
         continue
       }
       try {
-        const file = await readVaultImageFile(src)
+        const file = isDraftAsset
+          ? await readDraftAssetFile(source)
+          : await readVaultImageFile(source)
         if (!file) {
           continue
         }
@@ -291,9 +298,10 @@ export const useVaultStore = defineStore(`vault`, () => {
           binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize))
         }
         img.setAttribute(`src`, `data:${file.type || `image/png`};base64,${btoa(binary)}`)
+        img.removeAttribute(`data-vault-src`)
       }
       catch (error) {
-        console.warn(`Failed to inline vault image for export: ${src}`, error)
+        console.warn(`Failed to inline vault image for export: ${source}`, error)
       }
     }
     return doc.documentElement.outerHTML
