@@ -268,12 +268,17 @@ export const useVaultStore = defineStore(`vault`, () => {
     return new File([buffer], name, { type: getImageMime(name) })
   }
 
-  async function inlineVaultImagesInHtml(html: string): Promise<string> {
+  async function inlineVaultImagesInHtml(
+    html: string,
+    options: { mode?: `data` | `protocol` } = {},
+  ): Promise<string> {
     if (!isDesktopVaultFsSupported() || !html.includes(`<img`)) {
       return html
     }
+    const mode = options.mode ?? `data`
     const doc = new DOMParser().parseFromString(html, `text/html`)
     const images = Array.from(doc.querySelectorAll(`img`))
+    let draftRoot: string | null | undefined
     for (const img of images) {
       // Preview DOM may have been decorated with custom protocol URLs; prefer original path.
       const source = img.getAttribute(`data-vault-src`) || img.getAttribute(`src`) || ``
@@ -285,6 +290,24 @@ export const useVaultStore = defineStore(`vault`, () => {
         continue
       }
       try {
+        if (mode === `protocol`) {
+          let protocolUrl: string | null = null
+          if (isDraftAsset) {
+            draftRoot = draftRoot === undefined ? await getDraftAssetsRoot() : draftRoot
+            if (draftRoot) {
+              const cleanPath = normalizeVaultPath(source.replace(/^draft-assets\//, ``))
+              protocolUrl = toVaultAssetUrl(resolveDesktopChildPath(draftRoot, cleanPath))
+            }
+          }
+          else {
+            protocolUrl = getVaultImageDisplayUrl(source)
+          }
+          if (protocolUrl) {
+            img.setAttribute(`src`, protocolUrl)
+            img.removeAttribute(`data-vault-src`)
+          }
+          continue
+        }
         const file = isDraftAsset
           ? await readDraftAssetFile(source)
           : await readVaultImageFile(source)

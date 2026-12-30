@@ -1280,7 +1280,9 @@ export const useStore = defineStore(`store`, () => {
     try {
       const fullHtml = await copy(`pdf`, emit)
       const htmlWithImages = typeof fullHtml === `string`
-        ? await (await import(`@/stores/vault`)).useVaultStore().inlineVaultImagesInHtml(fullHtml)
+        ? await (await import(`@/stores/vault`)).useVaultStore().inlineVaultImagesInHtml(fullHtml, {
+          mode: isElectron.value ? `protocol` : `data`,
+        })
         : fullHtml
       if (isTauri.value) {
         await exportPDFByTauri(htmlWithImages!)
