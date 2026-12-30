@@ -555,6 +555,13 @@ ${styles}
         }
 
         clipboardDiv.innerHTML = output.value
+        // Re-apply desktop vault image URLs because innerHTML was replaced manually.
+        void import(`@/stores/vault`).then(({ useVaultStore }) => {
+          const outputEl = document.getElementById(`output`)
+          if (outputEl) {
+            useVaultStore().decorateVaultImages(outputEl)
+          }
+        })
 
         if (isDarkToggle) {
           if (!isDark.value) {
@@ -577,6 +584,14 @@ ${styles}
           changeCiteStatusWhenCopy = false
         }
         editorRefresh()
+        nextTick(() => {
+          void import(`@/stores/vault`).then(({ useVaultStore }) => {
+            const outputEl = document.getElementById(`output`)
+            if (outputEl) {
+              useVaultStore().decorateVaultImages(outputEl)
+            }
+          })
+        })
         emit(`endCopy`)
       })
     }, 350)
