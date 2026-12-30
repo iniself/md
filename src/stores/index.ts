@@ -1226,7 +1226,10 @@ export const useStore = defineStore(`store`, () => {
     try {
       const title = post.title
       const fullHtml = await copy(`outhtml`, emit)
-      downloadFile(fullHtml as string, `${sanitizeTitle(title)}.html`, `text/html`)
+      const htmlWithImages = typeof fullHtml === `string`
+        ? await (await import(`@/stores/vault`)).useVaultStore().inlineVaultImagesInHtml(fullHtml)
+        : fullHtml
+      downloadFile(htmlWithImages as string, `${sanitizeTitle(title)}.html`, `text/html`)
     }
     catch (err) {
       toast.error(`导出 HTML 失败`)
@@ -1276,11 +1279,14 @@ export const useStore = defineStore(`store`, () => {
     pdfExportStore.start()
     try {
       const fullHtml = await copy(`pdf`, emit)
+      const htmlWithImages = typeof fullHtml === `string`
+        ? await (await import(`@/stores/vault`)).useVaultStore().inlineVaultImagesInHtml(fullHtml)
+        : fullHtml
       if (isTauri.value) {
-        await exportPDFByTauri(fullHtml!)
+        await exportPDFByTauri(htmlWithImages!)
       }
       else {
-        await exportPDF(fullHtml!)
+        await exportPDF(htmlWithImages!)
       }
       toast.success(`已导出 PDF`)
     }

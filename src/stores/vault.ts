@@ -266,6 +266,37 @@ export const useVaultStore = defineStore(`vault`, () => {
     return new File([buffer], name, { type: getImageMime(name) })
   }
 
+  async function inlineVaultImagesInHtml(html: string): Promise<string> {
+    if (workspace.value.kind !== `vault` || !isDesktopVaultFsSupported() || !html.includes(`<img`)) {
+      return html
+    }
+    const doc = new DOMParser().parseFromString(html, `text/html`)
+    const images = Array.from(doc.querySelectorAll(`img`))
+    for (const img of images) {
+      const src = img.getAttribute(`src`) || ``
+      if (!src || /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(src)) {
+        continue
+      }
+      try {
+        const file = await readVaultImageFile(src)
+        if (!file) {
+          continue
+        }
+        const bytes = new Uint8Array(await file.arrayBuffer())
+        let binary = ``
+        const chunkSize = 0x8000
+        for (let i = 0; i < bytes.length; i += chunkSize) {
+          binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize))
+        }
+        img.setAttribute(`src`, `data:${file.type || `image/png`};base64,${btoa(binary)}`)
+      }
+      catch (error) {
+        console.warn(`Failed to inline vault image for export: ${src}`, error)
+      }
+    }
+    return doc.documentElement.outerHTML
+  }
+
   function getVaultImageDisplayUrl(relativePath: string): string | null {
     const handle: any = getCurrentVaultHandle()
     if (!handle?.__docsplusPath || workspace.value.kind !== `vault` || !isDesktopVaultFsSupported()) {
@@ -2244,6 +2275,7 @@ export const useVaultStore = defineStore(`vault`, () => {
     hasUnsavedChanges,
     saveVaultImage,
     readVaultImageFile,
+    inlineVaultImagesInHtml,
     getVaultImageDisplayUrl,
     decorateVaultImages,
     legacyImageMigration,
