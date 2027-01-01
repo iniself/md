@@ -84,6 +84,16 @@ export async function getDraftAssetsDir(): Promise<string | null> {
   return null
 }
 
+export async function openDesktopPath(targetPath: string): Promise<boolean> {
+  if (isElectronBridgeAvailable()) {
+    return await (window as any).electronAPI.vaultFs.openPath(targetPath)
+  }
+  if (isTauriBridgeAvailable()) {
+    return await invokeTauri<boolean>(`vault_fs_open_path`, { path: targetPath })
+  }
+  return false
+}
+
 export async function writeDesktopBinaryFile(targetPath: string, bytes: Uint8Array): Promise<boolean> {
   const bridge = getDesktopBridge()
   if (!bridge) {

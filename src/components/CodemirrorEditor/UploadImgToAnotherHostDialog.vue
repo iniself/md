@@ -437,7 +437,7 @@ function emitUploads() {
 
         <TabsContent value="vault">
           <p class="text-muted-foreground text-sm leading-relaxed">
-            图片会保存到当前打开仓库的 <code>assets/</code> 目录，并在 Markdown 中写入相对路径（仅桌面端仓库工作区可用）。
+            图片会保存到当前打开仓库的 <code>assets/</code> 目录（草稿区保存到应用数据目录），并在 Markdown 中写入相对路径（仅桌面端可用）。
           </p>
         </TabsContent>
 

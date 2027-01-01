@@ -50,7 +50,8 @@ async function decoratePreviewImages() {
   }
   const outputEl = document.querySelector(`#output`)
   if (outputEl) {
-    vaultStore.decorateVaultImages(outputEl)
+    await vaultStore.decorateVaultImages(outputEl)
+    await vaultStore.decorateVaultAttachments(outputEl)
   }
 }
 
@@ -287,6 +288,16 @@ const showContentType = ref<'image' | 'svg'>('image')
 const contentOrUrl = ref('')
 
 async function onPreviewContextMenu(e: MouseEvent) {
+  const attachmentEl = (e.target as HTMLElement).closest(`[data-attachment-open]`) as HTMLElement | null
+  if (attachmentEl) {
+    e.preventDefault()
+    e.stopPropagation()
+    const src = attachmentEl.getAttribute(`data-attachment-src`)
+    if (src) {
+      await vaultStore.openAttachment(src)
+    }
+    return
+  }
   const svgElement = (e.target as HTMLElement).closest(`svg`)
   const imgEl = (e.target as HTMLElement).closest(`img`)
 
@@ -397,6 +408,7 @@ function handleGlobalKeydown(e: KeyboardEvent) {
 
 onMounted(() => {
   document.addEventListener(`keydown`, handleGlobalKeydown)
+  window.addEventListener(`docsplus:insert-attachment`, requestAttachmentPicker)
 })
 
 function beforeUpload(file: File) {
@@ -415,8 +427,8 @@ function beforeUpload(file: File) {
   localStorage.setItem(`imgHost`, imgHost)
 
   if (imgHost === `vault`) {
-    if (!vaultStore.isVaultWorkspace || !(store.isElectron || store.isTauri)) {
-      toast.error(`“仓库本地图片”需要先打开桌面端仓库`)
+    if (!(vaultStore.isVaultWorkspace || vaultStore.isDraftsWorkspace) || !(store.isElectron || store.isTauri)) {
+      toast.error(`“仓库本地图片”需要先打开桌面端工作区`)
       return false
     }
     return true
@@ -447,8 +459,8 @@ function beforeMigrate(file: File) {
   localStorage.setItem(`imgMigrateHost`, imgMigrateHost)
 
   if (imgMigrateHost === `vault`) {
-    if (!vaultStore.isVaultWorkspace || !(store.isElectron || store.isTauri)) {
-      toast.error(`“仓库本地图片”需要先打开桌面端仓库`)
+    if (!(vaultStore.isVaultWorkspace || vaultStore.isDraftsWorkspace) || !(store.isElectron || store.isTauri)) {
+      toast.error(`“仓库本地图片”需要先打开桌面端工作区`)
       return false
     }
     return true
@@ -802,6 +814,48 @@ async function uploadMdImg({
   editor.value!.setValue(md.str)
 }
 
+const attachmentInputRef = useTemplateRef<HTMLInputElement>(`attachmentInputRef`)
+
+function requestAttachmentPicker() {
+  attachmentInputRef.value?.click()
+}
+
+async function insertAttachmentFiles(files: File[]) {
+  if (!files.length) {
+    return
+  }
+  if (!(store.isElectron || store.isTauri) || !(vaultStore.isVaultWorkspace || vaultStore.isDraftsWorkspace)) {
+    toast.error(`本地附件仅支持桌面端仓库/草稿区`)
+    return
+  }
+  const snippets: string[] = []
+  for (const file of files) {
+    const isImage = file.type.startsWith(`image/`)
+    const savedPath = isImage
+      ? await vaultStore.saveVaultImage(file)
+      : await vaultStore.saveVaultAttachment(file)
+    if (!savedPath) {
+      toast.error(`保存附件失败：${file.name}`)
+      continue
+    }
+    const baseName = file.name.replace(/\.[^.]+$/, ``) || file.name
+    snippets.push(isImage ? `![${baseName}](${savedPath})` : `[${file.name}](${savedPath})`)
+  }
+  if (snippets.length > 0 && editor.value) {
+    const cm = toRaw(editor.value)
+    const cursor = cm.getCursor()
+    cm.replaceRange(`\n${snippets.join(`\n`)}\n`, cursor)
+    toast.success(`已插入 ${snippets.length} 个附件`)
+  }
+}
+
+async function handleAttachmentInputChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  const files = Array.from(input.files || [])
+  input.value = ``
+  await insertAttachmentFiles(files)
+}
+
 const codeMirrorWrapper = useTemplateRef<ComponentPublicInstance<HTMLDivElement>>(`codeMirrorWrapper`)
 
 // 转换 markdown 中的本地图片为线上图片
@@ -834,7 +888,12 @@ function mdLocalToRemote() {
           }
           else {
             const file = await handle.getFile()
-            beforeUpload(file) && uploadImage(file)
+            if (file.type.startsWith(`image/`)) {
+              beforeUpload(file) && uploadImage(file)
+            }
+            else {
+              await insertAttachmentFiles([file])
+            }
           }
         })
     }
@@ -1328,8 +1387,16 @@ function createFormTextArea(dom: HTMLTextAreaElement) {
       toRaw(store.editor!).replaceSelection(`${converted}\n`, cursor as any)
     }
     else {
-      const items = [...event.clipboardData.items].map(item => item.getAsFile()).filter(item => item != null && beforeUpload(item)) as File[]
-      if (items.length === 0) {
+      const allFiles = [...event.clipboardData.items]
+        .map(item => item.kind === `file` ? item.getAsFile() : null)
+        .filter((file): file is File => !!file)
+      const attachmentFiles = allFiles.filter(file => !file.type.startsWith(`image/`))
+      const imageFiles = allFiles.filter(file => file.type.startsWith(`image/`) && beforeUpload(file))
+      if (attachmentFiles.length > 0) {
+        event.preventDefault()
+        await insertAttachmentFiles(attachmentFiles)
+      }
+      if (imageFiles.length === 0) {
         return
       }
       // start progress
@@ -1340,7 +1407,7 @@ function createFormTextArea(dom: HTMLTextAreaElement) {
         }
         progressValue.value = newProgress
       }, 100)
-      for (const item of items) {
+      for (const item of imageFiles) {
         event.preventDefault()
         await uploadImage(item)
       }
@@ -1495,6 +1562,7 @@ onUnmounted(() => {
 
   // 清理全局事件监听器 - 防止全局事件触发已销毁的组件
   document.removeEventListener(`keydown`, handleGlobalKeydown)
+  window.removeEventListener(`docsplus:insert-attachment`, requestAttachmentPicker)
 })
 </script>
 
@@ -1681,6 +1749,13 @@ onUnmounted(() => {
       />
 
       <UploadImgDialog @upload-image="uploadImage" />
+      <input
+        ref="attachmentInputRef"
+        type="file"
+        multiple
+        class="hidden"
+        @change="handleAttachmentInputChange"
+      >
       <UploadImgToAnotherHostDialog @migrate-image="migrateImage" />
 
       <InsertFormDialog />

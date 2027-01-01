@@ -252,6 +252,33 @@ function extractImageInfo(input: string): {
   }
 }
 
+const LOCAL_ATTACHMENT_HREF_RE = /^(?:\.\/)?(?:assets|draft-assets)\/[^\s)]+$/i
+const IMAGE_ATTACHMENT_EXTS = new Set([`png`, `jpg`, `jpeg`, `gif`, `webp`, `svg`, `bmp`, `avif`])
+
+function isLocalAttachmentHref(href: string) {
+  return LOCAL_ATTACHMENT_HREF_RE.test(href)
+}
+
+function getAttachmentExt(href: string) {
+  const clean = href.split(/[?#]/)[0]
+  const name = clean.split(`/`).pop() || ``
+  const dot = name.lastIndexOf(`.`)
+  return dot === -1 ? `` : name.slice(dot + 1).toLowerCase()
+}
+
+function getAttachmentName(href: string) {
+  const clean = href.split(/[?#]/)[0]
+  return clean.split(`/`).pop() || href
+}
+
+function escapeHtmlAttr(value: string) {
+  return value
+    .replace(/&/g, `&amp;`)
+    .replace(/"/g, `&quot;`)
+    .replace(/</g, `&lt;`)
+    .replace(/>/g, `&gt;`)
+}
+
 export function initRenderer(opts: IOpts): RendererAPI {
   const footnotes: [number, string, string][] = []
   let footnoteIndex: number = 0
@@ -550,6 +577,11 @@ export function initRenderer(opts: IOpts): RendererAPI {
     image({ href, title, text }: Tokens.Image): string {
       const store = useStore()
 
+      if (isLocalAttachmentHref(href) && !IMAGE_ATTACHMENT_EXTS.has(getAttachmentExt(href))) {
+        const name = getAttachmentName(href)
+        return `<div class="docsplus-attachment-embed" data-attachment-src="${escapeHtmlAttr(href)}" data-attachment-embed="1" style="margin:8px 0;"><span class="docsplus-attachment-label">${escapeHtmlAttr(text || name)}</span></div>`
+      }
+
       const figureStyleParts = []
       figureStyleParts.push(`margin: 0 auto`)
 
@@ -597,6 +629,10 @@ export function initRenderer(opts: IOpts): RendererAPI {
     link({ href, title, text, tokens }: Tokens.Link): string {
       const store = useStore()
       const parsedText = this.parser.parseInline(tokens)
+      if (isLocalAttachmentHref(href)) {
+        const label = text || getAttachmentName(href)
+        return `<a href="${escapeHtmlAttr(href)}" class="docsplus-attachment-link" data-attachment-src="${escapeHtmlAttr(href)}" style="text-decoration:none;cursor:pointer;">📎 ${label}</a>`
+      }
       if (href.startsWith(`https://mp.weixin.qq.com`)) {
         return `<a href="${href}" title="${title || text}" ${styles(`wx_link`)}>${parsedText}</a>`
       }

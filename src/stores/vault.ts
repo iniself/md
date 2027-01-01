@@ -34,7 +34,7 @@ import {
   writeVaultFile,
   writeVaultMeta,
 } from '@/utils/vaultFs'
-import { desktopPathExists, getDraftAssetsDir, getLegacyLocalImageDir, hydrateVaultHandle, isDesktopVaultFsSupported, isVaultFsSupported, pickVaultDirectoryHandle, readDesktopBinaryFile, resolveDesktopChildPath, subscribeVaultFsChanges, toVaultAssetUrl, writeDesktopBinaryFile } from '@/utils/vaultFsAdapter'
+import { desktopPathExists, getDraftAssetsDir, getLegacyLocalImageDir, hydrateVaultHandle, isDesktopVaultFsSupported, isVaultFsSupported, openDesktopPath, pickVaultDirectoryHandle, readDesktopBinaryFile, resolveDesktopChildPath, subscribeVaultFsChanges, toVaultAssetUrl, writeDesktopBinaryFile } from '@/utils/vaultFsAdapter'
 import { migrateLegacyData } from '@/utils/vaultMigration'
 
 export interface VaultConflict {
@@ -245,16 +245,93 @@ export const useVaultStore = defineStore(`vault`, () => {
   }
 
   async function saveVaultImage(file: File): Promise<string | null> {
-    const handle = getCurrentVaultHandle()
-    if (!handle || workspace.value.kind !== `vault` || !isDesktopVaultFsSupported()) {
+    if (!isDesktopVaultFsSupported()) {
       return null
     }
     const ext = getImageExtension(file)
     const fileName = `${Date.now()}-${uuid().slice(0, 8)}.${ext}`
-    const relativePath = joinVaultPath(`assets`, getDateDirName(), fileName)
     const bytes = new Uint8Array(await file.arrayBuffer())
-    await writeVaultBinaryFile(handle, relativePath, bytes)
+    if (workspace.value.kind === `vault`) {
+      const handle = getCurrentVaultHandle()
+      if (!handle) {
+        return null
+      }
+      const relativePath = joinVaultPath(`assets`, getDateDirName(), fileName)
+      await writeVaultBinaryFile(handle, relativePath, bytes)
+      return relativePath
+    }
+    if (workspace.value.kind === `drafts`) {
+      const draftRoot = await getDraftAssetsRoot()
+      if (!draftRoot) {
+        return null
+      }
+      const relativePath = normalizeVaultPath(`draft-assets/${getDateDirName()}/${fileName}`)
+      await writeDesktopBinaryFile(resolveDesktopChildPath(draftRoot, relativePath), bytes)
+      return relativePath
+    }
+    return null
+  }
+
+  function sanitizeAttachmentFileName(name: string) {
+    const cleaned = (name || `attachment`)
+      .replace(/[\\/:*?"<>|]/g, `_`)
+      .replace(/^\.+/, ``)
+      .trim()
+      .slice(0, 120)
+    return cleaned || `attachment`
+  }
+
+  async function saveVaultAttachment(file: File): Promise<string | null> {
+    if (!isDesktopVaultFsSupported() || (workspace.value.kind !== `vault` && workspace.value.kind !== `drafts`)) {
+      return null
+    }
+    const safeName = sanitizeAttachmentFileName(file.name)
+    const fileName = `${Date.now()}-${uuid().slice(0, 8)}-${safeName}`
+    const bytes = new Uint8Array(await file.arrayBuffer())
+    if (workspace.value.kind === `vault`) {
+      const handle = getCurrentVaultHandle()
+      if (!handle) {
+        return null
+      }
+      const relativePath = joinVaultPath(`assets`, getDateDirName(), fileName)
+      await writeVaultBinaryFile(handle, relativePath, bytes)
+      return relativePath
+    }
+    const draftRoot = await getDraftAssetsRoot()
+    if (!draftRoot) {
+      return null
+    }
+    const relativePath = normalizeVaultPath(`draft-assets/${getDateDirName()}/${fileName}`)
+    await writeDesktopBinaryFile(resolveDesktopChildPath(draftRoot, relativePath), bytes)
     return relativePath
+  }
+
+  async function openAttachment(relativePath: string): Promise<boolean> {
+    if (!isDesktopVaultFsSupported()) {
+      return false
+    }
+    const cleanPath = relativePath.replace(/^\.\//, ``)
+    try {
+      if (cleanPath.startsWith(`draft-assets/`)) {
+        const draftRoot = await getDraftAssetsRoot()
+        if (!draftRoot) {
+          return false
+        }
+        const target = resolveDesktopChildPath(draftRoot, cleanPath.replace(/^draft-assets\//, ``))
+        return await openDesktopPath(target)
+      }
+      const handle: any = getCurrentVaultHandle()
+      if (!handle?.__docsplusPath) {
+        return false
+      }
+      const target = resolveDesktopChildPath(handle.__docsplusPath, normalizeVaultPath(cleanPath))
+      return await openDesktopPath(target)
+    }
+    catch (error) {
+      console.error(`Failed to open attachment: ${cleanPath}`, error)
+      toast.error(`打开附件失败`)
+      return false
+    }
   }
 
   async function readVaultImageFile(relativePath: string): Promise<File | null> {
@@ -360,11 +437,142 @@ export const useVaultStore = defineStore(`vault`, () => {
     return new File([bytes], name, { type: getImageMime(name) })
   }
 
-  async function decorateVaultImages(root: ParentNode) {
+  async function getAttachmentProtocolUrl(relativePath: string): Promise<string | null> {
     if (!isDesktopVaultFsSupported()) {
+      return null
+    }
+    const cleanPath = relativePath.replace(/^\.\//, ``)
+    if (cleanPath.startsWith(`draft-assets/`)) {
+      const root = await getDraftAssetsRoot()
+      if (!root) {
+        return null
+      }
+      return toVaultAssetUrl(resolveDesktopChildPath(root, cleanPath.replace(/^draft-assets\//, ``)))
+    }
+    if (workspace.value.kind === `vault`) {
+      return getVaultImageDisplayUrl(cleanPath)
+    }
+    return null
+  }
+
+  function createAttachmentCard(src: string, label: string, unavailable = false) {
+    const card = document.createElement(`span`)
+    card.setAttribute(`data-attachment-src`, src)
+    card.setAttribute(`data-attachment-decorated`, `1`)
+    card.className = `docsplus-attachment-card`
+    card.style.cssText = `display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border:1px ${unavailable ? `dashed` : `solid`} currentColor;border-radius:6px;font-size:13px;line-height:1.5;text-decoration:none;cursor:${unavailable ? `not-allowed` : `pointer`};opacity:${unavailable ? `.65` : `1`};`
+    const icon = document.createElement(`span`)
+    icon.textContent = unavailable ? `⚠️` : `📎`
+    const text = document.createElement(`span`)
+    text.textContent = unavailable ? `${label}（本地附件仅桌面端支持）` : label
+    card.append(icon, text)
+    if (!unavailable) {
+      card.setAttribute(`data-attachment-open`, src)
+    }
+    return card
+  }
+
+  async function decorateVaultAttachments(root: ParentNode) {
+    const nodes = Array.from(root.querySelectorAll(`[data-attachment-src]`))
+    if (nodes.length === 0) {
       return
     }
+    const desktop = isDesktopVaultFsSupported()
+    for (const el of nodes) {
+      if (el.getAttribute(`data-attachment-decorated`)) {
+        continue
+      }
+      const src = el.getAttribute(`data-attachment-src`) || ``
+      if (!src) {
+        continue
+      }
+      const name = src.split(`/`).pop() || src
+      const ext = name.split(`.`).pop()?.toLowerCase() || ``
+      const isEmbed = el.hasAttribute(`data-attachment-embed`)
+
+      if (!desktop) {
+        const card = createAttachmentCard(src, name, true)
+        if (isEmbed) {
+          el.replaceChildren(card)
+          el.setAttribute(`data-attachment-decorated`, `1`)
+        }
+        else {
+          el.replaceWith(card)
+        }
+        continue
+      }
+
+      const url = await getAttachmentProtocolUrl(src)
+      if (!url) {
+        const card = createAttachmentCard(src, name, true)
+        if (isEmbed) {
+          el.replaceChildren(card)
+          el.setAttribute(`data-attachment-decorated`, `1`)
+        }
+        else {
+          el.replaceWith(card)
+        }
+        continue
+      }
+
+      if (!isEmbed) {
+        const label = el.textContent?.trim() || name
+        el.replaceWith(createAttachmentCard(src, label))
+        continue
+      }
+
+      let media: HTMLElement | null = null
+      if ([`mp3`, `wav`, `ogg`, `m4a`, `aac`, `flac`].includes(ext)) {
+        const audio = document.createElement(`audio`)
+        audio.controls = true
+        audio.src = url
+        audio.style.cssText = `max-width:100%;`
+        media = audio
+      }
+      else if ([`mp4`, `webm`, `mov`, `m4v`, `ogv`].includes(ext)) {
+        const video = document.createElement(`video`)
+        video.controls = true
+        video.src = url
+        video.style.cssText = `max-width:100%;max-height:480px;border-radius:6px;`
+        media = video
+      }
+      else if (ext === `pdf`) {
+        const wrapper = document.createElement(`div`)
+        wrapper.style.cssText = `width:100%;`
+        const iframe = document.createElement(`iframe`)
+        iframe.src = url
+        iframe.style.cssText = `width:100%;height:480px;border:1px solid rgba(128,128,128,.35);border-radius:6px;`
+        iframe.setAttribute(`title`, name)
+        wrapper.appendChild(iframe)
+        media = wrapper
+      }
+      else {
+        media = createAttachmentCard(src, name)
+      }
+      el.replaceChildren(media)
+      el.setAttribute(`data-attachment-decorated`, `1`)
+    }
+  }
+
+  async function decorateVaultImages(root: ParentNode) {
     const images = Array.from(root.querySelectorAll(`img`))
+    if (!isDesktopVaultFsSupported()) {
+      for (const img of images) {
+        const original = img.getAttribute(`data-vault-src`) || img.getAttribute(`src`) || ``
+        if (!original || /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(original)) {
+          continue
+        }
+        if (!/^(?:\.\/)?(?:assets|draft-assets)\//i.test(original)) {
+          continue
+        }
+        const fallback = document.createElement(`span`)
+        fallback.className = `docsplus-attachment-card`
+        fallback.style.cssText = `display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border:1px dashed currentColor;border-radius:6px;font-size:13px;opacity:.65;`
+        fallback.textContent = `⚠️ ${original.split(`/`).pop()}（本地图片仅桌面端支持）`
+        img.replaceWith(fallback)
+      }
+      return
+    }
     if (workspace.value.kind === `vault`) {
       for (const img of images) {
         const original = img.getAttribute(`data-vault-src`) || img.getAttribute(`src`) || ``
@@ -2510,11 +2718,14 @@ export const useVaultStore = defineStore(`vault`, () => {
     clearPostSaveState,
     hasUnsavedChanges,
     saveVaultImage,
+    saveVaultAttachment,
+    openAttachment,
     readVaultImageFile,
     readDraftAssetFile,
     inlineVaultImagesInHtml,
     getVaultImageDisplayUrl,
     decorateVaultImages,
+    decorateVaultAttachments,
     legacyImageMigration,
     detectLegacyImageMigration,
     startLegacyImageMigration,
