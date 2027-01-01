@@ -12,6 +12,17 @@ export interface VaultRecord extends VaultFileMeta {
 
 export type VaultStatus = `ready` | `needs-permission` | `missing` | `error`
 
+export type TrashEntryKind = `file` | `folder` | `asset`
+
+export interface TrashEntryView {
+  id: string
+  name: string
+  kind: TrashEntryKind
+  deletedAt: number
+  originalPath: string
+  source: `vault` | `drafts`
+}
+
 export interface VaultSummary extends VaultFileMeta {
   lastOpenedAt: number
   status: VaultStatus

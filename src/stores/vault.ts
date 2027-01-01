@@ -4,6 +4,8 @@ import { toast } from 'vue-sonner'
 import type { Post } from '@/stores'
 import { useStore } from '@/stores'
 import type {
+  TrashEntryKind,
+  TrashEntryView,
   VaultFileMeta,
   VaultFolderNode,
   VaultFsNode,
@@ -35,7 +37,7 @@ import {
   writeVaultFile,
   writeVaultMeta,
 } from '@/utils/vaultFs'
-import { desktopPathExists, getDraftAssetsDir, getLegacyLocalImageDir, hydrateVaultHandle, isDesktopVaultFsSupported, isVaultFsSupported, openDesktopPath, pickVaultDirectoryHandle, readDesktopBinaryFile, resolveDesktopChildPath, subscribeVaultFsChanges, toVaultAssetUrl, writeDesktopBinaryFile } from '@/utils/vaultFsAdapter'
+import { desktopPathExists, getDraftAssetsDir, getLegacyLocalImageDir, hydrateVaultHandle, isDesktopVaultFsSupported, isVaultFsSupported, openDesktopPath, pickVaultDirectoryHandle, readDesktopBinaryFile, removeDesktopPath, resolveDesktopChildPath, subscribeVaultFsChanges, toVaultAssetUrl, writeDesktopBinaryFile } from '@/utils/vaultFsAdapter'
 import { migrateLegacyData } from '@/utils/vaultMigration'
 
 export interface VaultConflict {
@@ -47,8 +49,31 @@ export interface VaultConflict {
 export type VaultGateState = `loading` | `onboarding` | `needs-permission` | `chooser` | `ready`
 
 const DRAFTS_NAMESPACE = `drafts`
+const DRAFTS_TRASH_STORAGE_KEY = addPrefix(`drafts_trash_v1`)
+const TRASH_RETENTION_MS = 90 * 24 * 60 * 60 * 1000
+const VAULT_TRASH_INDEX_PATH = `.docsplus/trash/index.json`
 const ACTIVE_VAULT_KEY = addPrefix(`vault_active_id`)
 const ACTIVE_WORKSPACE_KEY = addPrefix(`active_workspace`)
+
+interface VaultTrashRecord {
+  id: string
+  name: string
+  kind: TrashEntryKind
+  originalPath: string
+  trashPath: string
+  deletedAt: number
+}
+
+interface DraftTrashRecord {
+  id: string
+  name: string
+  kind: `file` | `folder`
+  rootId: string
+  originalPath: string
+  originalParentId: string | null
+  deletedAt: number
+  posts: Post[]
+}
 const IGNORED_NAME_CHARS = /[\\/:*?"<>|]/
 
 function setActiveWorkspaceStorage(workspace: VaultWorkspace) {
@@ -1742,6 +1767,8 @@ export const useVaultStore = defineStore(`vault`, () => {
       pendingVaultId.value = null
       gateError.value = ``
       await startVaultWatcher()
+      void cleanupExpiredVaultTrash(handle)
+      startTrashCleanupTimer()
       void detectLegacyImageMigration(id)
       return true
     }
@@ -1768,6 +1795,8 @@ export const useVaultStore = defineStore(`vault`, () => {
       gate.value = `loading`
       try {
         await migrateLegacyData()
+        void cleanupExpiredDraftTrash()
+        startTrashCleanupTimer()
         const rawRecords = await getAllVaultRecords().catch((error) => {
           console.error(`Failed to read vault records:`, error)
           return [] as VaultRecord[]
@@ -1901,6 +1930,8 @@ export const useVaultStore = defineStore(`vault`, () => {
     gateError.value = ``
     conflict.value = null
     savedNoticePostId.value = null
+    void cleanupExpiredDraftTrash()
+    startTrashCleanupTimer()
     void detectLegacyDraftImageMigration()
     return true
   }
@@ -2385,6 +2416,397 @@ export const useVaultStore = defineStore(`vault`, () => {
     }
   }
 
+  async function readVaultTrashRecords(handle: FileSystemDirectoryHandle): Promise<VaultTrashRecord[]> {
+    try {
+      const content = await readVaultFile(handle, VAULT_TRASH_INDEX_PATH)
+      const parsed = JSON.parse(content)
+      if (!Array.isArray(parsed?.entries)) {
+        return []
+      }
+      return parsed.entries.filter((entry: any) => (
+        entry
+        && typeof entry.id === `string`
+        && typeof entry.name === `string`
+        && typeof entry.originalPath === `string`
+        && typeof entry.trashPath === `string`
+        && typeof entry.deletedAt === `number`
+        && [`file`, `folder`, `asset`].includes(entry.kind)
+      ))
+    }
+    catch {
+      return []
+    }
+  }
+
+  async function writeVaultTrashRecords(handle: FileSystemDirectoryHandle, entries: VaultTrashRecord[]) {
+    await writeVaultFile(
+      handle,
+      VAULT_TRASH_INDEX_PATH,
+      JSON.stringify({ schemaVersion: 1, entries }, null, 2),
+    )
+  }
+
+  async function findAvailableVaultPath(handle: FileSystemDirectoryHandle, desiredPath: string) {
+    let candidate = normalizeVaultPath(desiredPath)
+    let index = 0
+    while (await vaultPathExists(handle, candidate)) {
+      const { parent, name } = splitVaultPath(candidate)
+      const { base, ext } = splitFileName(name)
+      index++
+      candidate = joinVaultPath(parent, `${base}-${index}${ext}`)
+    }
+    return candidate
+  }
+
+  async function moveVaultNodeToTrash(
+    handle: FileSystemDirectoryHandle,
+    sourcePath: string,
+    kind: `file` | `folder`,
+    displayName?: string,
+  ) {
+    const normalizedSource = normalizeVaultPath(sourcePath)
+    const dateDir = getDateDirName()
+    const isAsset = kind === `file` && normalizedSource.startsWith(`assets/`)
+    const trashBasePath = isAsset
+      ? joinVaultPath(`.docsplus/trash/assets`, dateDir, normalizedSource.slice(`assets/`.length))
+      : joinVaultPath(`.docsplus/trash/files`, dateDir, normalizedSource)
+    const trashPath = await findAvailableVaultPath(handle, trashBasePath)
+    await moveVaultPath(handle, normalizedSource, trashPath, kind === `folder` ? `directory` : `file`)
+    const records = await readVaultTrashRecords(handle)
+    records.unshift({
+      id: uuid(),
+      name: displayName || splitVaultPath(normalizedSource).name,
+      kind: isAsset ? `asset` : kind,
+      originalPath: normalizedSource,
+      trashPath,
+      deletedAt: Date.now(),
+    })
+    await writeVaultTrashRecords(handle, records)
+  }
+
+  async function trashVaultAttachment(relativeAssetPath: string): Promise<boolean> {
+    const handle = getCurrentVaultHandle()
+    if (!handle || workspace.value.kind !== `vault`) {
+      return false
+    }
+    const normalized = normalizeVaultPath(relativeAssetPath.replace(/^\.\//, ``))
+    if (!normalized.startsWith(`assets/`) || !(await vaultPathExists(handle, normalized, `file`))) {
+      return false
+    }
+    try {
+      await moveVaultNodeToTrash(handle, normalized, `file`)
+      toast.success(`附件已移到回收站`)
+      return true
+    }
+    catch (error) {
+      console.error(`Failed to move attachment to trash:`, error)
+      toast.error(`移到回收站失败`)
+      return false
+    }
+  }
+
+  async function cleanupExpiredVaultTrash(handle: FileSystemDirectoryHandle) {
+    const records = await readVaultTrashRecords(handle)
+    if (records.length === 0) {
+      return
+    }
+    const now = Date.now()
+    const expired = records.filter(record => now - record.deletedAt > TRASH_RETENTION_MS)
+    if (expired.length === 0) {
+      return
+    }
+    for (const record of expired) {
+      try {
+        await removeVaultPath(handle, record.trashPath, record.kind === `folder` ? `directory` : `file`)
+      }
+      catch {
+        // Ignore already missing trash files.
+      }
+    }
+    const remaining = records.filter(record => now - record.deletedAt <= TRASH_RETENTION_MS)
+    await writeVaultTrashRecords(handle, remaining).catch(() => {})
+  }
+
+  function reviveDraftTrashPost(raw: any): Post | null {
+    if (!raw || typeof raw !== `object` || typeof raw.id !== `string`) {
+      return null
+    }
+    return {
+      ...raw,
+      content: raw.content ?? ``,
+      history: Array.isArray(raw.history) ? raw.history : [],
+      createDatetime: raw.createDatetime ? new Date(raw.createDatetime) : new Date(),
+      updateDatetime: raw.updateDatetime ? new Date(raw.updateDatetime) : new Date(),
+    }
+  }
+
+  function readDraftTrashRecords(): DraftTrashRecord[] {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(DRAFTS_TRASH_STORAGE_KEY) || `[]`)
+      if (!Array.isArray(parsed)) {
+        return []
+      }
+      return parsed
+        .map((item: any) => {
+          const posts = Array.isArray(item?.posts)
+            ? item.posts.map(reviveDraftTrashPost).filter((post: Post | null): post is Post => !!post)
+            : []
+          if (!item || typeof item.id !== `string` || posts.length === 0) {
+            return null
+          }
+          return {
+            id: item.id,
+            name: typeof item.name === `string` ? item.name : posts[0].title,
+            kind: item.kind === `folder` ? `folder` : `file`,
+            rootId: typeof item.rootId === `string` ? item.rootId : posts[0].id,
+            originalPath: typeof item.originalPath === `string` ? item.originalPath : posts[0].path,
+            originalParentId: typeof item.originalParentId === `string` ? item.originalParentId : null,
+            deletedAt: typeof item.deletedAt === `number` ? item.deletedAt : Date.now(),
+            posts,
+          } as DraftTrashRecord
+        })
+        .filter((record: DraftTrashRecord | null): record is DraftTrashRecord => !!record)
+    }
+    catch {
+      return []
+    }
+  }
+
+  function writeDraftTrashRecords(records: DraftTrashRecord[]) {
+    localStorage.setItem(DRAFTS_TRASH_STORAGE_KEY, JSON.stringify(records))
+  }
+
+  function getDraftAssetRefsFromPosts(posts: Post[]): string[] {
+    const refs = new Set<string>()
+    const regex = /draft-assets\/([^\s)"'<>]+)/g
+    for (const post of posts) {
+      for (const match of (post.content || ``).matchAll(regex)) {
+        const decoded = decodeMarkdownAttachmentPath(match[1]).split(/[?#]/)[0]
+        if (!decoded) {
+          continue
+        }
+        try {
+          refs.add(normalizeVaultPath(decoded))
+        }
+        catch {
+          // Ignore malformed references during cleanup.
+        }
+      }
+    }
+    return [...refs]
+  }
+
+  function getActiveDraftPostsForRefs(): Post[] {
+    const store = useStore()
+    return workspace.value.kind === `drafts`
+      ? store.posts
+      : store.readNamespaceSnapshot(DRAFTS_NAMESPACE).posts
+  }
+
+  async function cleanupUnreferencedDraftAssets(purgedPosts: Post[], remainingTrashRecords: DraftTrashRecord[]) {
+    if (!isDesktopVaultFsSupported()) {
+      return
+    }
+    const remainingPosts = [
+      ...getActiveDraftPostsForRefs(),
+      ...remainingTrashRecords.flatMap(record => record.posts),
+    ]
+    const remainingRefs = new Set(getDraftAssetRefsFromPosts(remainingPosts))
+    const toDelete = getDraftAssetRefsFromPosts(purgedPosts).filter(ref => !remainingRefs.has(ref))
+    if (toDelete.length === 0) {
+      return
+    }
+    const root = await getDraftAssetsRoot()
+    if (!root) {
+      return
+    }
+    for (const relPath of toDelete) {
+      await removeDesktopPath(resolveDesktopChildPath(root, relPath), false)
+    }
+  }
+
+  async function cleanupExpiredDraftTrash() {
+    const records = readDraftTrashRecords()
+    if (records.length === 0) {
+      return
+    }
+    const now = Date.now()
+    const expired = records.filter(record => now - record.deletedAt > TRASH_RETENTION_MS)
+    if (expired.length === 0) {
+      return
+    }
+    const remaining = records.filter(record => now - record.deletedAt <= TRASH_RETENTION_MS)
+    writeDraftTrashRecords(remaining)
+    await cleanupUnreferencedDraftAssets(expired.flatMap(record => record.posts), remaining)
+  }
+
+  async function listTrashEntries(): Promise<TrashEntryView[]> {
+    if (workspace.value.kind === `drafts`) {
+      return readDraftTrashRecords()
+        .map(record => ({
+          id: record.id,
+          name: record.name,
+          kind: record.kind as TrashEntryKind,
+          deletedAt: record.deletedAt,
+          originalPath: record.originalPath,
+          source: `drafts` as const,
+        }))
+        .sort((a, b) => b.deletedAt - a.deletedAt)
+    }
+    const handle = getCurrentVaultHandle()
+    if (!handle) {
+      return []
+    }
+    const records = await readVaultTrashRecords(handle)
+    return records
+      .map(record => ({ ...record, source: `vault` as const }))
+      .sort((a, b) => b.deletedAt - a.deletedAt)
+  }
+
+  async function restoreTrashEntry(id: string): Promise<boolean> {
+    if (workspace.value.kind === `drafts`) {
+      const records = readDraftTrashRecords()
+      const index = records.findIndex(record => record.id === id)
+      if (index === -1) {
+        return false
+      }
+      const record = records[index]
+      const store = useStore()
+      const parent = record.originalParentId ? store.getPostById(record.originalParentId) : null
+      const restoredPosts = record.posts.map(post => ({
+        ...post,
+        createDatetime: new Date(post.createDatetime),
+        updateDatetime: new Date(post.updateDatetime),
+      }))
+      const root = restoredPosts.find(post => post.id === record.rootId) || restoredPosts[0]
+      root.parentId = parent?.isFolder ? parent.id : null
+      records.splice(index, 1)
+      writeDraftTrashRecords(records)
+      store.replaceWorkspacePosts([...store.posts, ...restoredPosts], root.isFolder ? null : root.id)
+      store.refreshSubtreePaths(root.id)
+      updateDraftCount()
+      toast.success(`已恢复`)
+      return true
+    }
+    const handle = getCurrentVaultHandle()
+    if (!handle) {
+      return false
+    }
+    const records = await readVaultTrashRecords(handle)
+    const index = records.findIndex(record => record.id === id)
+    if (index === -1) {
+      return false
+    }
+    const record = records[index]
+    const targetPath = await findAvailableVaultPath(handle, record.originalPath)
+    try {
+      await moveVaultPath(
+        handle,
+        record.trashPath,
+        targetPath,
+        record.kind === `folder` ? `directory` : `file`,
+      )
+    }
+    catch (error) {
+      console.error(`Failed to restore trash entry:`, error)
+      toast.error(`恢复失败`)
+      return false
+    }
+    records.splice(index, 1)
+    await writeVaultTrashRecords(handle, records)
+    const restoredFilePath = /\.md$/i.test(targetPath) ? targetPath : null
+    await refreshVault({ selectPath: restoredFilePath })
+    toast.success(`已恢复`)
+    return true
+  }
+
+  async function permanentlyDeleteDraftTrashRecord(record: DraftTrashRecord, remaining: DraftTrashRecord[]) {
+    writeDraftTrashRecords(remaining)
+    await cleanupUnreferencedDraftAssets(record.posts, remaining)
+  }
+
+  async function permanentlyDeleteTrashEntry(id: string): Promise<boolean> {
+    if (workspace.value.kind === `drafts`) {
+      const records = readDraftTrashRecords()
+      const index = records.findIndex(record => record.id === id)
+      if (index === -1) {
+        return false
+      }
+      const [record] = records.splice(index, 1)
+      await permanentlyDeleteDraftTrashRecord(record, records)
+      toast.success(`已永久删除`)
+      return true
+    }
+    const handle = getCurrentVaultHandle()
+    if (!handle) {
+      return false
+    }
+    const records = await readVaultTrashRecords(handle)
+    const index = records.findIndex(record => record.id === id)
+    if (index === -1) {
+      return false
+    }
+    const [record] = records.splice(index, 1)
+    try {
+      await removeVaultPath(handle, record.trashPath, record.kind === `folder` ? `directory` : `file`)
+    }
+    catch {
+      // Ignore already missing trash files.
+    }
+    await writeVaultTrashRecords(handle, records)
+    toast.success(`已永久删除`)
+    return true
+  }
+
+  async function emptyTrash(): Promise<boolean> {
+    if (workspace.value.kind === `drafts`) {
+      const records = readDraftTrashRecords()
+      if (records.length === 0) {
+        return true
+      }
+      writeDraftTrashRecords([])
+      await cleanupUnreferencedDraftAssets(records.flatMap(record => record.posts), [])
+      toast.success(`回收站已清空`)
+      return true
+    }
+    const handle = getCurrentVaultHandle()
+    if (!handle) {
+      return false
+    }
+    const records = await readVaultTrashRecords(handle)
+    for (const record of records) {
+      try {
+        await removeVaultPath(handle, record.trashPath, record.kind === `folder` ? `directory` : `file`)
+      }
+      catch {
+        // Ignore already missing trash files.
+      }
+    }
+    await writeVaultTrashRecords(handle, [])
+    toast.success(`回收站已清空`)
+    return true
+  }
+
+  async function cleanupExpiredTrash() {
+    await cleanupExpiredDraftTrash().catch(() => {})
+    if (workspace.value.kind === `vault`) {
+      const handle = getCurrentVaultHandle()
+      if (handle) {
+        await cleanupExpiredVaultTrash(handle).catch(() => {})
+      }
+    }
+  }
+
+  let trashCleanupTimer: ReturnType<typeof setInterval> | null = null
+  function startTrashCleanupTimer() {
+    if (trashCleanupTimer) {
+      return
+    }
+    trashCleanupTimer = setInterval(() => {
+      void cleanupExpiredTrash()
+    }, 24 * 60 * 60 * 1000)
+  }
+
   async function renameNode(id: string, newTitleInput: string) {
     const error = validateNodeTitle(newTitleInput)
     if (error) {
@@ -2450,9 +2872,26 @@ export const useVaultStore = defineStore(`vault`, () => {
     }
 
     if (workspace.value.kind === `drafts`) {
+      const deleteIds = new Set([id, ...store.getDescendantIds(id)])
+      const posts = store.posts
+        .filter(post => deleteIds.has(post.id))
+        .map(post => ({ ...post }))
+      const records = readDraftTrashRecords()
+      records.unshift({
+        id: uuid(),
+        name: node.title,
+        kind: node.isFolder ? `folder` : `file`,
+        rootId: node.id,
+        originalPath: node.path,
+        originalParentId: node.parentId ?? null,
+        deletedAt: Date.now(),
+        posts,
+      })
+      writeDraftTrashRecords(records)
       store.delPost(id)
+      store.persistWorkspace()
       updateDraftCount()
-      toast.success(`已删除`)
+      toast.success(`已移到回收站`)
       return true
     }
 
@@ -2469,9 +2908,9 @@ export const useVaultStore = defineStore(`vault`, () => {
         currentPost.filePath === path
         || (currentPost.filePath?.startsWith(`${path}/`) ?? false)
       )
-      await removeVaultPath(handle, path, node.isFolder ? `directory` : `file`)
+      await moveVaultNodeToTrash(handle, path, node.isFolder ? `folder` : `file`, node.title)
       await refreshVault({ preferredId: deletingCurrent ? null : store.currentPostId })
-      toast.success(`已删除`)
+      toast.success(`已移到回收站`)
       return true
     }
     catch (err: any) {
@@ -3103,6 +3542,12 @@ export const useVaultStore = defineStore(`vault`, () => {
     inlineVaultAttachmentsInHtml,
     removeLocalAttachmentsForPlatformCopy,
     replaceVaultPdfEmbedsForExport,
+    trashVaultAttachment,
+    listTrashEntries,
+    restoreTrashEntry,
+    permanentlyDeleteTrashEntry,
+    emptyTrash,
+    cleanupExpiredTrash,
     getVaultImageDisplayUrl,
     decorateVaultImages,
     decorateVaultAttachments,

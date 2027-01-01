@@ -115,6 +115,19 @@ export async function desktopPathExists(targetPath: string): Promise<boolean> {
   }
 }
 
+export async function removeDesktopPath(targetPath: string, recursive = false): Promise<boolean> {
+  const bridge = getDesktopBridge()
+  if (!bridge) {
+    return false
+  }
+  try {
+    return await bridge.remove(targetPath, recursive)
+  }
+  catch {
+    return false
+  }
+}
+
 export async function readDesktopBinaryFile(targetPath: string): Promise<ArrayBuffer | null> {
   const bridge = getDesktopBridge()
   if (!bridge) {

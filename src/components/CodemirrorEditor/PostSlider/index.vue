@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { ArrowUpNarrowWide, ChevronsDownUp, ChevronsUpDown, FileSearch, FolderPlus, PlusSquare, Regex, Replace, ReplaceAll, Search, X } from 'lucide-vue-next'
+import { ArrowUpNarrowWide, ChevronsDownUp, ChevronsUpDown, FileSearch, FolderPlus, PlusSquare, Regex, Replace, ReplaceAll, Search, Trash2, X } from 'lucide-vue-next'
 import DiffViewer from '@/components/CodemirrorEditor/DiffViewer.vue'
+import TrashDialog from '@/components/Vault/TrashDialog.vue'
 import { useCustomConfirmDialog } from '@/composables/useCustomConfirmDialog'
 import { useStore } from '@/stores'
 import type { Post } from '@/stores'
@@ -99,9 +100,13 @@ const delConfirmText = computed(() => {
   const target = store.getPostById(delId.value || ``)
   const title = target?.title ?? ``
   const short = title.length > 20 ? `${title.slice(0, 20)}…` : title
-  const suffix = target?.vaultId ? `此操作会同时删除磁盘上的对应文件或文件夹「${short}」，是否继续？` : `此操作将删除「${short}」，是否继续？`
+  const suffix = target?.vaultId
+    ? `「${short}」将移到仓库回收站，保留 90 天后自动清理，是否继续？`
+    : `「${short}」将移到草稿回收站，保留 90 天后自动清理，是否继续？`
   return suffix
 })
+
+const isTrashDialogOpen = ref(false)
 
 function startDelPost(id: string) {
   delId.value = id
@@ -615,6 +620,19 @@ async function handleSelectPost(postId: string) {
             </TooltipContent>
           </Tooltip>
         </TooltipProvider>
+
+        <TooltipProvider :delay-duration="200">
+          <Tooltip>
+            <TooltipTrigger as-child>
+              <Button variant="ghost" size="xs" class="h-max p-1" @click="isTrashDialogOpen = true">
+                <Trash2 class="size-5" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">
+              回收站
+            </TooltipContent>
+          </Tooltip>
+        </TooltipProvider>
       </div>
 
       <!-- 搜索栏 -->
@@ -914,6 +932,7 @@ async function handleSelectPost(postId: string) {
       </DialogFooter>
     </DialogContent>
   </Dialog>
+  <TrashDialog v-model:open="isTrashDialogOpen" />
   <OnboardingDialog v-model:onboarding-by-start="onboardingByStart" v-model:skip-onboarding="store.skipOnboarding" />
   <component :is="dialog" />
   <RencentFile v-model:opened-command-palette="store.openedCommandPalette" @search-result-opened="handleSelectPost" />
