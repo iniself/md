@@ -27,10 +27,6 @@ const {
 } = useDisplayStore()
 
 const importMarkdownContent = useImportMarkdownContent()
-
-function requestInsertAttachment() {
-  window.dispatchEvent(new CustomEvent(`docsplus:insert-attachment`))
-}
 </script>
 
 <template>
@@ -40,10 +36,7 @@ function requestInsertAttachment() {
     </ContextMenuTrigger>
     <ContextMenuContent class="w-64">
       <ContextMenuItem inset @click="toggleShowUploadImgDialog()">
-        上传图片
-      </ContextMenuItem>
-      <ContextMenuItem inset @click="requestInsertAttachment()">
-        插入附件
+        插入图片/附件
       </ContextMenuItem>
       <ContextMenuItem inset @click="toggleShowInsertFormDialog()">
         插入表格

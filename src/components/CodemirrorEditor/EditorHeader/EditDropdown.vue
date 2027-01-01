@@ -1,13 +1,9 @@
 <script setup lang="ts">
-import { ClipboardPasteIcon, Contact2Icon, CopyIcon, Paperclip, Redo2Icon, SmileIcon, TableIcon, Undo2Icon, UploadCloudIcon } from 'lucide-vue-next'
+import { ClipboardPasteIcon, Contact2Icon, CopyIcon, Redo2Icon, SmileIcon, TableIcon, Undo2Icon, UploadCloudIcon } from 'lucide-vue-next'
 
 const { toggleShowInsertFormDialog, toggleShowUploadImgDialog, toggleShowInsertMpCardDialog, toggleShowEmojiPicker } = useDisplayStore()
 
 const { copyToClipboard, pasteFromClipboard, undo, redo } = useStore()
-
-function requestInsertAttachment() {
-  window.dispatchEvent(new CustomEvent(`docsplus:insert-attachment`))
-}
 </script>
 
 <template>
@@ -27,11 +23,7 @@ function requestInsertAttachment() {
       <MenubarSeparator />
       <MenubarItem @click="toggleShowUploadImgDialog()">
         <UploadCloudIcon class="mr-2 h-4 w-4" />
-        上传图片
-      </MenubarItem>
-      <MenubarItem @click="requestInsertAttachment()">
-        <Paperclip class="mr-2 h-4 w-4" />
-        插入附件
+        插入图片/附件
       </MenubarItem>
       <MenubarItem @click="toggleShowInsertFormDialog()">
         <TableIcon class="mr-2 h-4 w-4" />

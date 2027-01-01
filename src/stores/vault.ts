@@ -1094,6 +1094,15 @@ export const useVaultStore = defineStore(`vault`, () => {
     }
     isReconcilingExternal = true
     try {
+      const store = useStore()
+      const currentPost = store.getPostById(store.currentPostId)
+      if (currentPost && !currentPost.isFolder && currentPost.filePath && store.editor) {
+        const editorContent = toRaw(store.editor).getValue()
+        if (editorContent !== currentPost.content) {
+          currentPost.content = editorContent
+          await writePostContent(currentPost, editorContent)
+        }
+      }
       await flushBeforeSwitch()
       await checkCurrentExternalChange({ silent: true })
       if (conflict.value) {

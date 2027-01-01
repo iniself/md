@@ -7,10 +7,45 @@ import getImgHostOptions from '@/composables/imageHostOptions'
 import { useDisplayStore, useStore } from '@/stores'
 import { checkImage } from '@/utils'
 
-const emit = defineEmits([`uploadImage`])
+const emit = defineEmits([`uploadImage`, `uploadAttachment`])
 
 const displayStore = useDisplayStore()
 const store = useStore()
+
+const attachmentInputRef = useTemplateRef<HTMLInputElement>(`attachmentInputRef`)
+const attachmentDragover = ref(false)
+const isDesktop = computed(() => store.isElectron || store.isTauri)
+
+function pickAttachmentFiles() {
+  if (!isDesktop.value) {
+    return
+  }
+  attachmentInputRef.value?.click()
+}
+
+function emitAttachmentFiles(files: File[]) {
+  if (!files.length) {
+    return
+  }
+  if (!isDesktop.value) {
+    toast.error(`本地附件仅支持桌面端`)
+    return
+  }
+  emit(`uploadAttachment`, files)
+  displayStore.toggleShowUploadImgDialog(false)
+}
+
+function handleAttachmentInputChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  const files = Array.from(input.files || [])
+  input.value = ``
+  emitAttachmentFiles(files)
+}
+
+function handleAttachmentDrop(event: DragEvent) {
+  attachmentDragover.value = false
+  emitAttachmentFiles(Array.from(event.dataTransfer?.files || []))
+}
 
 // github
 const githubSchema = toTypedSchema(yup.object({
@@ -430,17 +465,54 @@ function emitUploads(file: File) {
   <Dialog v-model:open="displayStore.isShowUploadImgDialog">
     <DialogContent class="max-w-max" @pointer-down-outside="ev => ev.preventDefault()">
       <DialogHeader>
-        <DialogTitle>本地上传</DialogTitle>
+        <DialogTitle>插入图片/附件</DialogTitle>
       </DialogHeader>
       <Tabs v-model="activeName" class="w-max">
         <TabsList>
           <TabsTrigger value="upload">
-            选择上传
+            图片
+          </TabsTrigger>
+          <TabsTrigger value="attachment">
+            附件
           </TabsTrigger>
           <TabsTrigger v-for="item in getImgHostOptions().filter(item => item.value !== 'default')" :key="item.value" :value="item.value">
             {{ item.label }}
           </TabsTrigger>
         </TabsList>
+
+        <TabsContent value="attachment">
+          <div v-if="!isDesktop" class="text-muted-foreground w-80 py-4 text-sm leading-relaxed">
+            本地附件仅支持桌面端（Electron / Tauri）。浏览器端请使用外部图床 URL。
+          </div>
+          <template v-else>
+            <div
+              class="bg-clip-padding relative mt-2 h-50 w-80 flex flex-col cursor-pointer items-center justify-evenly border-2 rounded border-dashed transition-colors hover:border-gray-700 hover:bg-gray-400/50 dark:hover:border-gray-200 dark:hover:bg-gray-500/50"
+              :class="{
+                'border-gray-700 bg-gray-400/50 dark:border-gray-200 dark:bg-gray-500/50': attachmentDragover,
+              }"
+              @click="pickAttachmentFiles"
+              @drop.prevent="handleAttachmentDrop"
+              @dragover.prevent="attachmentDragover = true"
+              @dragleave.prevent="attachmentDragover = false"
+            >
+              <UploadCloud class="size-20" />
+              <p>
+                将附件拖到此处，或
+                <strong>点击选择</strong>
+              </p>
+            </div>
+            <input
+              ref="attachmentInputRef"
+              type="file"
+              multiple
+              class="hidden"
+              @change="handleAttachmentInputChange"
+            >
+            <p class="text-muted-foreground mt-3 w-80 text-xs leading-relaxed">
+              支持任意类型文件；保存在当前仓库/草稿区的 assets 日期目录。音频、视频、PDF 内嵌预览，其余显示附件卡片。
+            </p>
+          </template>
+        </TabsContent>
 
         <TabsContent value="upload">
           <Label>

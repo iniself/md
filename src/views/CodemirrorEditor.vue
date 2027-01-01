@@ -408,7 +408,6 @@ function handleGlobalKeydown(e: KeyboardEvent) {
 
 onMounted(() => {
   document.addEventListener(`keydown`, handleGlobalKeydown)
-  window.addEventListener(`docsplus:insert-attachment`, requestAttachmentPicker)
 })
 
 function beforeUpload(file: File) {
@@ -814,12 +813,6 @@ async function uploadMdImg({
   editor.value!.setValue(md.str)
 }
 
-const attachmentInputRef = useTemplateRef<HTMLInputElement>(`attachmentInputRef`)
-
-function requestAttachmentPicker() {
-  attachmentInputRef.value?.click()
-}
-
 async function insertAttachmentFiles(files: File[]) {
   if (!files.length) {
     return
@@ -829,6 +822,7 @@ async function insertAttachmentFiles(files: File[]) {
     return
   }
   const snippets: string[] = []
+  const embedExts = new Set([`mp3`, `wav`, `ogg`, `m4a`, `aac`, `flac`, `mp4`, `webm`, `mov`, `m4v`, `ogv`, `pdf`])
   for (const file of files) {
     const isImage = file.type.startsWith(`image/`)
     const savedPath = isImage
@@ -839,21 +833,29 @@ async function insertAttachmentFiles(files: File[]) {
       continue
     }
     const baseName = file.name.replace(/\.[^.]+$/, ``) || file.name
-    snippets.push(isImage ? `![${baseName}](${savedPath})` : `[${file.name}](${savedPath})`)
+    const ext = file.name.split(`.`).pop()?.toLowerCase() || ``
+    if (isImage || embedExts.has(ext)) {
+      snippets.push(`![${baseName}](${savedPath})`)
+    }
+    else {
+      snippets.push(`[${file.name}](${savedPath})`)
+    }
   }
   if (snippets.length > 0 && editor.value) {
     const cm = toRaw(editor.value)
     const cursor = cm.getCursor()
     cm.replaceRange(`\n${snippets.join(`\n`)}\n`, cursor)
+    // Persist the inserted markdown immediately before the filesystem watcher refreshes the vault.
+    const currentPost = store.getPostById(store.currentPostId)
+    if (currentPost && !currentPost.isFolder) {
+      const content = cm.getValue()
+      currentPost.content = content
+      if (vaultStore.isVaultWorkspace) {
+        await vaultStore.writePostContent(currentPost, content)
+      }
+    }
     toast.success(`已插入 ${snippets.length} 个附件`)
   }
-}
-
-async function handleAttachmentInputChange(event: Event) {
-  const input = event.target as HTMLInputElement
-  const files = Array.from(input.files || [])
-  input.value = ``
-  await insertAttachmentFiles(files)
 }
 
 const codeMirrorWrapper = useTemplateRef<ComponentPublicInstance<HTMLDivElement>>(`codeMirrorWrapper`)
@@ -1562,7 +1564,6 @@ onUnmounted(() => {
 
   // 清理全局事件监听器 - 防止全局事件触发已销毁的组件
   document.removeEventListener(`keydown`, handleGlobalKeydown)
-  window.removeEventListener(`docsplus:insert-attachment`, requestAttachmentPicker)
 })
 </script>
 
@@ -1748,14 +1749,7 @@ onUnmounted(() => {
         @start-drag="startDrag"
       />
 
-      <UploadImgDialog @upload-image="uploadImage" />
-      <input
-        ref="attachmentInputRef"
-        type="file"
-        multiple
-        class="hidden"
-        @change="handleAttachmentInputChange"
-      >
+      <UploadImgDialog @upload-image="uploadImage" @upload-attachment="insertAttachmentFiles" />
       <UploadImgToAnotherHostDialog @migrate-image="migrateImage" />
 
       <InsertFormDialog />

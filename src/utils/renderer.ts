@@ -631,7 +631,7 @@ export function initRenderer(opts: IOpts): RendererAPI {
       const parsedText = this.parser.parseInline(tokens)
       if (isLocalAttachmentHref(href)) {
         const label = text || getAttachmentName(href)
-        return `<a href="${escapeHtmlAttr(href)}" class="docsplus-attachment-link" data-attachment-src="${escapeHtmlAttr(href)}" style="text-decoration:none;cursor:pointer;">📎 ${label}</a>`
+        return `<a href="${escapeHtmlAttr(href)}" class="docsplus-attachment-link" data-attachment-src="${escapeHtmlAttr(href)}" style="text-decoration:none;cursor:pointer;">${label}</a>`
       }
       if (href.startsWith(`https://mp.weixin.qq.com`)) {
         return `<a href="${href}" title="${title || text}" ${styles(`wx_link`)}>${parsedText}</a>`
