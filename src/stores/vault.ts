@@ -487,11 +487,12 @@ export const useVaultStore = defineStore(`vault`, () => {
         continue
       }
       const name = src.split(`/`).pop() || src
+      const label = el.textContent?.trim() || name
       const ext = name.split(`.`).pop()?.toLowerCase() || ``
       const isEmbed = el.hasAttribute(`data-attachment-embed`)
 
       if (!desktop) {
-        const card = createAttachmentCard(src, name, true)
+        const card = createAttachmentCard(src, label, true)
         if (isEmbed) {
           el.replaceChildren(card)
           el.setAttribute(`data-attachment-decorated`, `1`)
@@ -504,7 +505,7 @@ export const useVaultStore = defineStore(`vault`, () => {
 
       const url = await getAttachmentProtocolUrl(src)
       if (!url) {
-        const card = createAttachmentCard(src, name, true)
+        const card = createAttachmentCard(src, label, true)
         if (isEmbed) {
           el.replaceChildren(card)
           el.setAttribute(`data-attachment-decorated`, `1`)
@@ -516,7 +517,6 @@ export const useVaultStore = defineStore(`vault`, () => {
       }
 
       if (!isEmbed) {
-        const label = el.textContent?.trim() || name
         el.replaceWith(createAttachmentCard(src, label))
         continue
       }
@@ -547,7 +547,7 @@ export const useVaultStore = defineStore(`vault`, () => {
         media = wrapper
       }
       else {
-        media = createAttachmentCard(src, name)
+        media = createAttachmentCard(src, label)
       }
       el.replaceChildren(media)
       el.setAttribute(`data-attachment-decorated`, `1`)

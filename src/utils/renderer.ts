@@ -254,6 +254,7 @@ function extractImageInfo(input: string): {
 
 const LOCAL_ATTACHMENT_HREF_RE = /^(?:\.\/)?(?:assets|draft-assets)\/[^\s)]+$/i
 const IMAGE_ATTACHMENT_EXTS = new Set([`png`, `jpg`, `jpeg`, `gif`, `webp`, `svg`, `bmp`, `avif`])
+const MEDIA_ATTACHMENT_EXTS = new Set([`mp3`, `wav`, `ogg`, `m4a`, `aac`, `flac`, `mp4`, `webm`, `mov`, `m4v`, `ogv`, `pdf`])
 
 function isLocalAttachmentHref(href: string) {
   return LOCAL_ATTACHMENT_HREF_RE.test(href)
@@ -579,7 +580,14 @@ export function initRenderer(opts: IOpts): RendererAPI {
 
       if (isLocalAttachmentHref(href) && !IMAGE_ATTACHMENT_EXTS.has(getAttachmentExt(href))) {
         const name = getAttachmentName(href)
-        return `<div class="docsplus-attachment-embed" data-attachment-src="${escapeHtmlAttr(href)}" data-attachment-embed="1" style="margin:8px 0;"><span class="docsplus-attachment-label">${escapeHtmlAttr(text || name)}</span></div>`
+        const label = text || name
+        const embedHtml = `<div class="docsplus-attachment-embed" data-attachment-src="${escapeHtmlAttr(href)}" data-attachment-embed="1"><span class="docsplus-attachment-label">${escapeHtmlAttr(label)}</span></div>`
+        if (MEDIA_ATTACHMENT_EXTS.has(getAttachmentExt(href))) {
+          const figureAllStyles = styles(`figure`, `; margin: 0 auto`)
+          const subText = styledContent(`figcaption`, transform(opts.legend!, text, title))
+          return `<figure ${figureAllStyles}>${embedHtml}${subText}</figure>`
+        }
+        return embedHtml
       }
 
       const figureStyleParts = []

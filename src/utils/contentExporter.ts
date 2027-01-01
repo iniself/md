@@ -559,7 +559,9 @@ ${styles}
         void import(`@/stores/vault`).then(({ useVaultStore }) => {
           const outputEl = document.getElementById(`output`)
           if (outputEl) {
-            useVaultStore().decorateVaultImages(outputEl)
+            const vaultStore = useVaultStore()
+            void vaultStore.decorateVaultImages(outputEl)
+            void vaultStore.decorateVaultAttachments(outputEl)
           }
         })
 
@@ -588,7 +590,9 @@ ${styles}
           void import(`@/stores/vault`).then(({ useVaultStore }) => {
             const outputEl = document.getElementById(`output`)
             if (outputEl) {
-              useVaultStore().decorateVaultImages(outputEl)
+              const vaultStore = useVaultStore()
+              void vaultStore.decorateVaultImages(outputEl)
+              void vaultStore.decorateVaultAttachments(outputEl)
             }
           })
         })
