@@ -494,7 +494,7 @@ async function handleSelectPost(postId: string) {
       @drop.prevent="handleDrop(null)"
     >
       <!-- 顶部：新增 + 排序按钮 -->
-      <div class="space-x-4 mb-2 flex flex-shrink-0 justify-center py-2">
+      <div class="mb-2 flex flex-shrink-0 flex-wrap items-center justify-center gap-1 px-1 py-2">
         <!-- 新建文件 -->
         <TooltipProvider :delay-duration="200">
           <Tooltip>
