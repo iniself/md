@@ -620,19 +620,6 @@ async function handleSelectPost(postId: string) {
             </TooltipContent>
           </Tooltip>
         </TooltipProvider>
-
-        <TooltipProvider :delay-duration="200">
-          <Tooltip>
-            <TooltipTrigger as-child>
-              <Button variant="ghost" size="xs" class="h-max p-1" @click="isTrashDialogOpen = true">
-                <Trash2 class="size-5" />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">
-              回收站
-            </TooltipContent>
-          </Tooltip>
-        </TooltipProvider>
       </div>
 
       <!-- 搜索栏 -->
@@ -765,6 +752,19 @@ async function handleSelectPost(postId: string) {
           :open-add-dialog="openAddDialog"
           @select-post="handleSelectPost"
         />
+      </div>
+
+      <!-- 底部固定回收站入口 -->
+      <div class="shrink-0 border-t px-2 py-2">
+        <Button
+          variant="ghost"
+          size="sm"
+          class="w-full justify-center gap-1.5"
+          @click="isTrashDialogOpen = true"
+        >
+          <Trash2 class="size-4 shrink-0" />
+          <span class="truncate">回收站</span>
+        </Button>
       </div>
 
       <!-- 重命名弹窗 -->
