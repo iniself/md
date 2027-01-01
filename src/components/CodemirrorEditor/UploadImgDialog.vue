@@ -398,6 +398,10 @@ function beforeImageUpload(file: File) {
   imgHost = imgHost || `github`
   localStorage.setItem(`imgHost`, imgHost)
 
+  if (imgHost === `vault`) {
+    return true
+  }
+
   const config = localStorage.getItem(`${imgHost}Config`)
   const isValidHost = imgHost === `default` || config
   if (!isValidHost) {

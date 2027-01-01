@@ -269,7 +269,13 @@ function getAttachmentExt(href: string) {
 
 function getAttachmentName(href: string) {
   const clean = href.split(/[?#]/)[0]
-  return clean.split(`/`).pop() || href
+  const name = clean.split(`/`).pop() || href
+  try {
+    return decodeURIComponent(name)
+  }
+  catch {
+    return name
+  }
 }
 
 function escapeHtmlAttr(value: string) {
@@ -638,8 +644,9 @@ export function initRenderer(opts: IOpts): RendererAPI {
       const store = useStore()
       const parsedText = this.parser.parseInline(tokens)
       if (isLocalAttachmentHref(href)) {
-        const label = text || getAttachmentName(href)
-        return `<a href="${escapeHtmlAttr(href)}" class="docsplus-attachment-link" data-attachment-src="${escapeHtmlAttr(href)}" style="text-decoration:none;cursor:pointer;">${label}</a>`
+        const fileName = getAttachmentName(href)
+        const linkTitle = text || fileName
+        return `<a href="${escapeHtmlAttr(href)}" class="docsplus-attachment-link" data-attachment-src="${escapeHtmlAttr(href)}" title="${escapeHtmlAttr(linkTitle)}" style="text-decoration:none;cursor:pointer;">${escapeHtmlAttr(fileName)}</a>`
       }
       if (href.startsWith(`https://mp.weixin.qq.com`)) {
         return `<a href="${href}" title="${title || text}" ${styles(`wx_link`)}>${parsedText}</a>`

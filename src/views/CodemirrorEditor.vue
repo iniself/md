@@ -27,6 +27,7 @@ import { infographicDSLStore, mathDSLStore, mermaidDSLStore } from '@/lib/utils'
 import { useEmojiStore } from '@/stores/emoji'
 import { useVaultStore } from '@/stores/vault'
 import { checkImage, formatFileSize, toBase64 } from '@/utils'
+import { encodeMarkdownAttachmentPath, escapeMarkdownLinkText } from '@/utils/attachments'
 import { createExtraKeys, insertSnippet } from '@/utils/editor'
 import { ensureFluentLoaded } from '@/utils/emojiRegistry'
 import fetch from '@/utils/fetch'
@@ -638,6 +639,14 @@ async function confirmUploadWithDefaultHost() {
   pendingCb.value = undefined
 }
 
+async function saveVaultImageForMarkdown(file: File): Promise<string> {
+  const path = await vaultStore.saveVaultImage(file)
+  if (!path) {
+    throw new Error(`保存图片到仓库失败，请确认已打开仓库`)
+  }
+  return encodeMarkdownAttachmentPath(path)
+}
+
 async function uploadImageReal(
   file?: File,
   cb?: { (url: any, data: string): void, (arg0: unknown): void } | undefined,
@@ -657,7 +666,7 @@ async function uploadImageReal(
     const base64Content = await toBase64(file)
     const imgHost = localStorage.getItem(`imgHost`)
     const url = imgHost === `vault`
-      ? await vaultStore.saveVaultImage(file).then(path => path || Promise.reject(new Error(`保存图片到仓库失败，请确认已打开仓库`)))
+      ? await saveVaultImageForMarkdown(file)
       : await fileUpload(base64Content, file)
     if (cb) {
       cb(url, base64Content)
@@ -704,7 +713,7 @@ async function migrateImageReal(
     const base64Content = await toBase64(file)
     const imgMigrateHost = localStorage.getItem(`imgMigrateHost`)
     const url = imgMigrateHost === `vault`
-      ? await vaultStore.saveVaultImage(file).then(path => path || Promise.reject(new Error(`保存图片到仓库失败，请确认已打开仓库`)))
+      ? await saveVaultImageForMarkdown(file)
       : await fileMigrate(base64Content, file)
     if (cb) {
       cb(url, base64Content)
@@ -825,20 +834,28 @@ async function insertAttachmentFiles(files: File[]) {
   const embedExts = new Set([`mp3`, `wav`, `ogg`, `m4a`, `aac`, `flac`, `mp4`, `webm`, `mov`, `m4v`, `ogv`, `pdf`])
   for (const file of files) {
     const isImage = file.type.startsWith(`image/`)
-    const savedPath = isImage
-      ? await vaultStore.saveVaultImage(file)
-      : await vaultStore.saveVaultAttachment(file)
+    let savedPath: string | null = null
+    try {
+      savedPath = isImage
+        ? await vaultStore.saveVaultImage(file)
+        : await vaultStore.saveVaultAttachment(file)
+    }
+    catch (error: any) {
+      toast.error(error?.message || `保存附件失败：${file.name}`)
+      continue
+    }
     if (!savedPath) {
       toast.error(`保存附件失败：${file.name}`)
       continue
     }
-    const baseName = file.name.replace(/\.[^.]+$/, ``) || file.name
+    const markdownPath = encodeMarkdownAttachmentPath(savedPath)
+    const baseName = escapeMarkdownLinkText(file.name.replace(/\.[^.]+$/, ``) || file.name)
     const ext = file.name.split(`.`).pop()?.toLowerCase() || ``
     if (isImage || embedExts.has(ext)) {
-      snippets.push(`![${baseName}](${savedPath})`)
+      snippets.push(`![${baseName}](${markdownPath})`)
     }
     else {
-      snippets.push(`[${file.name}](${savedPath})`)
+      snippets.push(`[${escapeMarkdownLinkText(file.name)}](${markdownPath})`)
     }
   }
   if (snippets.length > 0 && editor.value) {

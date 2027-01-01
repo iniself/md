@@ -14,6 +14,7 @@ import type {
   WorkspaceTreeNode,
 } from '@/types/vault'
 import { addPrefix } from '@/utils'
+import { decodeMarkdownAttachmentPath, encodeMarkdownAttachmentPath, splitFileName, validateAttachmentFileName } from '@/utils/attachments'
 import { deleteVaultRecord, getAllVaultRecords, putVaultRecord } from '@/utils/vaultDb'
 import {
   createVaultDirectory,
@@ -244,56 +245,59 @@ export const useVaultStore = defineStore(`vault`, () => {
     return map[type] ?? `png`
   }
 
+  async function resolveAvailableAttachmentFileName(fileName: string, kind: `vault` | `drafts`) {
+    const dateDir = getDateDirName()
+    const { base, ext } = splitFileName(fileName)
+    let candidate = fileName
+    let index = 0
+    while (true) {
+      const relativePath = kind === `vault`
+        ? joinVaultPath(`assets`, dateDir, candidate)
+        : normalizeVaultPath(`draft-assets/${dateDir}/${candidate}`)
+      let exists = false
+      if (kind === `vault`) {
+        const handle = getCurrentVaultHandle()
+        if (!handle) {
+          throw new Error(`无法访问仓库目录`)
+        }
+        exists = await vaultPathExists(handle, relativePath, `file`)
+      }
+      else {
+        const draftRoot = await getDraftAssetsRoot()
+        if (!draftRoot) {
+          throw new Error(`无法访问草稿附件目录`)
+        }
+        exists = await desktopPathExists(resolveDesktopChildPath(draftRoot, relativePath.replace(/^draft-assets\//, ``)))
+      }
+      if (!exists) {
+        return relativePath
+      }
+      index++
+      candidate = `${base}-${index}${ext}`
+    }
+  }
+
   async function saveVaultImage(file: File): Promise<string | null> {
-    if (!isDesktopVaultFsSupported()) {
-      return null
-    }
-    const ext = getImageExtension(file)
-    const fileName = `${Date.now()}-${uuid().slice(0, 8)}.${ext}`
-    const bytes = new Uint8Array(await file.arrayBuffer())
-    if (workspace.value.kind === `vault`) {
-      const handle = getCurrentVaultHandle()
-      if (!handle) {
-        return null
-      }
-      const relativePath = joinVaultPath(`assets`, getDateDirName(), fileName)
-      await writeVaultBinaryFile(handle, relativePath, bytes)
-      return relativePath
-    }
-    if (workspace.value.kind === `drafts`) {
-      const draftRoot = await getDraftAssetsRoot()
-      if (!draftRoot) {
-        return null
-      }
-      const relativePath = normalizeVaultPath(`draft-assets/${getDateDirName()}/${fileName}`)
-      await writeDesktopBinaryFile(resolveDesktopChildPath(draftRoot, relativePath), bytes)
-      return relativePath
-    }
-    return null
-  }
-
-  function sanitizeAttachmentFileName(name: string) {
-    const cleaned = (name || `attachment`)
-      .replace(/[\\/:*?"<>|]/g, `_`)
-      .replace(/^\.+/, ``)
-      .trim()
-      .slice(0, 120)
-    return cleaned || `attachment`
-  }
-
-  async function saveVaultAttachment(file: File): Promise<string | null> {
     if (!isDesktopVaultFsSupported() || (workspace.value.kind !== `vault` && workspace.value.kind !== `drafts`)) {
       return null
     }
-    const safeName = sanitizeAttachmentFileName(file.name)
-    const fileName = `${Date.now()}-${uuid().slice(0, 8)}-${safeName}`
+    let fileName = file.name || `image.${getImageExtension(file)}`
+    const validationError = validateAttachmentFileName(fileName)
+    if (validationError) {
+      throw new Error(validationError)
+    }
+    const { ext } = splitFileName(fileName)
+    if (!ext) {
+      fileName = `${fileName}.${getImageExtension(file)}`
+    }
+    const kind = workspace.value.kind
+    const relativePath = await resolveAvailableAttachmentFileName(fileName, kind)
     const bytes = new Uint8Array(await file.arrayBuffer())
-    if (workspace.value.kind === `vault`) {
+    if (kind === `vault`) {
       const handle = getCurrentVaultHandle()
       if (!handle) {
         return null
       }
-      const relativePath = joinVaultPath(`assets`, getDateDirName(), fileName)
       await writeVaultBinaryFile(handle, relativePath, bytes)
       return relativePath
     }
@@ -301,8 +305,35 @@ export const useVaultStore = defineStore(`vault`, () => {
     if (!draftRoot) {
       return null
     }
-    const relativePath = normalizeVaultPath(`draft-assets/${getDateDirName()}/${fileName}`)
-    await writeDesktopBinaryFile(resolveDesktopChildPath(draftRoot, relativePath), bytes)
+    await writeDesktopBinaryFile(resolveDesktopChildPath(draftRoot, relativePath.replace(/^draft-assets\//, ``)), bytes)
+    return relativePath
+  }
+
+  async function saveVaultAttachment(file: File): Promise<string | null> {
+    if (!isDesktopVaultFsSupported() || (workspace.value.kind !== `vault` && workspace.value.kind !== `drafts`)) {
+      return null
+    }
+    const fileName = file.name || `attachment`
+    const validationError = validateAttachmentFileName(fileName)
+    if (validationError) {
+      throw new Error(validationError)
+    }
+    const kind = workspace.value.kind
+    const relativePath = await resolveAvailableAttachmentFileName(fileName, kind)
+    const bytes = new Uint8Array(await file.arrayBuffer())
+    if (kind === `vault`) {
+      const handle = getCurrentVaultHandle()
+      if (!handle) {
+        return null
+      }
+      await writeVaultBinaryFile(handle, relativePath, bytes)
+      return relativePath
+    }
+    const draftRoot = await getDraftAssetsRoot()
+    if (!draftRoot) {
+      return null
+    }
+    await writeDesktopBinaryFile(resolveDesktopChildPath(draftRoot, relativePath.replace(/^draft-assets\//, ``)), bytes)
     return relativePath
   }
 
@@ -317,14 +348,14 @@ export const useVaultStore = defineStore(`vault`, () => {
         if (!draftRoot) {
           return false
         }
-        const target = resolveDesktopChildPath(draftRoot, cleanPath.replace(/^draft-assets\//, ``))
+        const target = resolveDesktopChildPath(draftRoot, decodeMarkdownAttachmentPath(cleanPath.replace(/^draft-assets\//, ``)))
         return await openDesktopPath(target)
       }
       const handle: any = getCurrentVaultHandle()
       if (!handle?.__docsplusPath) {
         return false
       }
-      const target = resolveDesktopChildPath(handle.__docsplusPath, normalizeVaultPath(cleanPath))
+      const target = resolveDesktopChildPath(handle.__docsplusPath, normalizeVaultPath(decodeMarkdownAttachmentPath(cleanPath)))
       return await openDesktopPath(target)
     }
     catch (error) {
@@ -339,7 +370,7 @@ export const useVaultStore = defineStore(`vault`, () => {
     if (!handle) {
       return null
     }
-    const cleanPath = normalizeVaultPath(relativePath.replace(/^\.\//, ``))
+    const cleanPath = normalizeVaultPath(decodeMarkdownAttachmentPath(relativePath).replace(/^\.\//, ``))
     const buffer = await readVaultBinaryFile(handle, cleanPath)
     const name = cleanPath.split(`/`).pop() || `image.png`
     return new File([buffer], name, { type: getImageMime(name) })
@@ -372,7 +403,7 @@ export const useVaultStore = defineStore(`vault`, () => {
           if (isDraftAsset) {
             draftRoot = draftRoot === undefined ? await getDraftAssetsRoot() : draftRoot
             if (draftRoot) {
-              const cleanPath = normalizeVaultPath(source.replace(/^draft-assets\//, ``))
+              const cleanPath = normalizeVaultPath(decodeMarkdownAttachmentPath(source).replace(/^draft-assets\//, ``))
               protocolUrl = toVaultAssetUrl(resolveDesktopChildPath(draftRoot, cleanPath))
             }
           }
@@ -413,7 +444,7 @@ export const useVaultStore = defineStore(`vault`, () => {
       return null
     }
     try {
-      const cleanPath = normalizeVaultPath(relativePath.replace(/^\.\//, ``))
+      const cleanPath = normalizeVaultPath(decodeMarkdownAttachmentPath(relativePath).replace(/^\.\//, ``))
       const absolutePath = resolveDesktopChildPath(handle.__docsplusPath, cleanPath)
       return toVaultAssetUrl(absolutePath)
     }
@@ -427,7 +458,7 @@ export const useVaultStore = defineStore(`vault`, () => {
     if (!root) {
       return null
     }
-    const cleanPath = normalizeVaultPath(relativePath.replace(/^draft-assets\//, ``))
+    const cleanPath = normalizeVaultPath(decodeMarkdownAttachmentPath(relativePath).replace(/^draft-assets\//, ``))
     const absolutePath = resolveDesktopChildPath(root, cleanPath)
     const bytes = await readDesktopBinaryFile(absolutePath)
     if (!bytes) {
@@ -447,7 +478,8 @@ export const useVaultStore = defineStore(`vault`, () => {
       if (!root) {
         return null
       }
-      return toVaultAssetUrl(resolveDesktopChildPath(root, cleanPath.replace(/^draft-assets\//, ``)))
+      const draftRelative = decodeMarkdownAttachmentPath(cleanPath.replace(/^draft-assets\//, ``))
+      return toVaultAssetUrl(resolveDesktopChildPath(root, draftRelative))
     }
     if (workspace.value.kind === `vault`) {
       return getVaultImageDisplayUrl(cleanPath)
@@ -486,8 +518,8 @@ export const useVaultStore = defineStore(`vault`, () => {
       if (!src) {
         continue
       }
-      const name = src.split(`/`).pop() || src
-      const label = el.textContent?.trim() || name
+      const name = decodeMarkdownAttachmentPath(src.split(`/`).pop() || src)
+      const label = name
       const ext = name.split(`.`).pop()?.toLowerCase() || ``
       const isEmbed = el.hasAttribute(`data-attachment-embed`)
 
@@ -568,7 +600,7 @@ export const useVaultStore = defineStore(`vault`, () => {
         const fallback = document.createElement(`span`)
         fallback.className = `docsplus-attachment-card`
         fallback.style.cssText = `display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border:1px dashed currentColor;border-radius:6px;font-size:13px;opacity:.65;`
-        fallback.textContent = `⚠️ ${original.split(`/`).pop()}（本地图片仅桌面端支持）`
+        fallback.textContent = `⚠️ ${decodeMarkdownAttachmentPath(original.split(`/`).pop() || original)}（本地图片仅桌面端支持）`
         img.replaceWith(fallback)
       }
       return
@@ -600,7 +632,7 @@ export const useVaultStore = defineStore(`vault`, () => {
       if (!original || !original.startsWith(`draft-assets/`)) {
         continue
       }
-      const cleanPath = normalizeVaultPath(original.replace(/^draft-assets\//, ``))
+      const cleanPath = normalizeVaultPath(decodeMarkdownAttachmentPath(original).replace(/^draft-assets\//, ``))
       const url = toVaultAssetUrl(resolveDesktopChildPath(draftRoot, cleanPath))
       if (!url) {
         continue
@@ -947,7 +979,7 @@ export const useVaultStore = defineStore(`vault`, () => {
               originalVaultFiles.set(entry.filePath, await readVaultFile(handle, entry.filePath))
             }
             const currentContent = changedVaultFiles.get(entry.filePath) ?? originalVaultFiles.get(entry.filePath) ?? ``
-            changedVaultFiles.set(entry.filePath, currentContent.split(entry.url).join(targetPath))
+            changedVaultFiles.set(entry.filePath, currentContent.split(entry.url).join(encodeMarkdownAttachmentPath(targetPath)))
           }
           else if (entry.source === `draft` && entry.postId) {
             draftAssetsRoot = draftAssetsRoot ?? await getDraftAssetsRoot()
@@ -955,10 +987,10 @@ export const useVaultStore = defineStore(`vault`, () => {
               throw new Error(`draft assets directory unavailable`)
             }
             const relativeTarget = normalizeVaultPath(`draft-assets/${entry.relPath}`)
-            const absoluteTarget = resolveDesktopChildPath(draftAssetsRoot, relativeTarget)
+            const absoluteTarget = resolveDesktopChildPath(draftAssetsRoot, normalizeVaultPath(entry.relPath))
             await writeDesktopBinaryFile(absoluteTarget, new Uint8Array(bytes))
             const currentContent = changedDraftContents.get(entry.postId) ?? originalDraftContents.get(entry.postId) ?? ``
-            changedDraftContents.set(entry.postId, currentContent.split(entry.url).join(relativeTarget))
+            changedDraftContents.set(entry.postId, currentContent.split(entry.url).join(encodeMarkdownAttachmentPath(relativeTarget)))
           }
         }
         catch (error) {
@@ -2355,14 +2387,16 @@ export const useVaultStore = defineStore(`vault`, () => {
       if (draftAssetPaths.length > 0) {
         const draftRoot = await getDraftAssetsRoot()
         if (draftRoot) {
-          for (const relPath of draftAssetPaths) {
+          for (const encodedRelPath of draftAssetPaths) {
+            const relPath = decodeMarkdownAttachmentPath(encodedRelPath)
             const bytes = await readDesktopBinaryFile(resolveDesktopChildPath(draftRoot, relPath))
             if (!bytes) {
               continue
             }
             const vaultAssetPath = joinVaultPath(`assets`, relPath)
             await writeVaultBinaryFile(handle, vaultAssetPath, new Uint8Array(bytes))
-            contentToSave = contentToSave.split(`draft-assets/${relPath}`).join(vaultAssetPath)
+            const markdownVaultPath = encodeMarkdownAttachmentPath(vaultAssetPath)
+            contentToSave = contentToSave.split(`draft-assets/${encodedRelPath}`).join(markdownVaultPath)
           }
         }
       }
