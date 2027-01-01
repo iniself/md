@@ -96,14 +96,6 @@ const showDeviceToggle = computed(() => viewMode.value !== `edit` && !isMobile.v
             {{ currentPost?.title }}
           </span>
         </div>
-        <button
-          type="button"
-          class="hover:bg-accent hover:text-foreground ml-1 flex shrink-0 cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 transition-colors"
-          @click="isTrashDialogOpen = true"
-        >
-          <Trash2 class="size-3" />
-          <span>回收站</span>
-        </button>
         <Tooltip v-if="saveIndicator">
           <TooltipTrigger as-child>
             <button
@@ -181,6 +173,22 @@ const showDeviceToggle = computed(() => viewMode.value !== `edit` && !isMobile.v
           </TooltipTrigger>
           <TooltipContent side="top" :side-offset="6" class="text-muted-foreground text-xs">
             <p>{{ previewDevice === 'mobile' ? '移动端预览' : '桌面端预览' }}</p>
+          </TooltipContent>
+        </Tooltip>
+
+        <Tooltip>
+          <TooltipTrigger as-child>
+            <button
+              type="button"
+              aria-label="回收站"
+              class="text-muted-foreground hover:bg-accent hover:text-foreground flex cursor-pointer items-center rounded-sm px-1.5 py-0.5 transition-all duration-200"
+              @click="isTrashDialogOpen = true"
+            >
+              <Trash2 class="size-3" />
+            </button>
+          </TooltipTrigger>
+          <TooltipContent side="top" :side-offset="6" class="text-muted-foreground text-xs">
+            <p>回收站</p>
           </TooltipContent>
         </Tooltip>
 
