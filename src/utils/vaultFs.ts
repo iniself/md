@@ -241,17 +241,17 @@ export async function moveVaultPath(
   await removeVaultPath(root, normalizedSource, type)
 }
 
-export async function scanVaultTree(root: FileSystemDirectoryHandle): Promise<VaultFsNode[]> {
+export async function scanVaultTree(root: FileSystemDirectoryHandle, isRoot = true): Promise<VaultFsNode[]> {
   const nodes: VaultFsNode[] = []
 
   for await (const entry of root.values()) {
-    // Hide metadata directories and hidden files from the workspace tree.
-    if (entry.name.startsWith(`.`)) {
+    // Hide metadata directories, hidden files and the reserved assets directory from the workspace tree.
+    if (entry.name.startsWith(`.`) || (isRoot && entry.kind === `directory` && entry.name === `assets`)) {
       continue
     }
 
     if (entry.kind === `directory`) {
-      const childNodes = await scanVaultTree(entry as FileSystemDirectoryHandle)
+      const childNodes = await scanVaultTree(entry as FileSystemDirectoryHandle, false)
       nodes.push({
         name: entry.name,
         path: entry.name,

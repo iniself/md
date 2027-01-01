@@ -128,7 +128,7 @@ function getAttachmentDisplayName(src: string) {
 }
 
 function findPreviewAttachment(target: HTMLElement) {
-  if (!vaultStore.isVaultWorkspace) {
+  if (!vaultStore.isVaultWorkspace || target.closest(`[data-attachment-missing]`)) {
     return null
   }
   const card = target.closest(`.docsplus-attachment-card[data-attachment-src]`) as HTMLElement | null
@@ -241,10 +241,14 @@ async function deleteAttachmentFromMenu() {
     return
   }
   attachmentMenu.value = null
-  const refCount = vaultStore.countAttachmentReferences(menu.src)
-  const description = refCount > 0
-    ? `该附件在 ${refCount} 处被引用，确认后会清理这些引用并将附件移到回收站，是否继续？`
-    : `附件将移到回收站，保留 90 天后自动清理，是否继续？`
+  const stats = vaultStore.countAttachmentReferences(menu.src)
+  const currentPart = stats.current > 0
+    ? `移除当前文档 ${stats.current} 处引用`
+    : `移除当前文档中的引用`
+  const otherPart = stats.other > 0
+    ? `；其他文档 ${stats.other} 处保留并提示已删除`
+    : ``
+  const description = `${currentPart}${otherPart}；附件移入回收站，90 天后自动删除。是否继续？`
   const ok = await confirmAttachmentAction({
     title: `删除附件`,
     description,
@@ -1991,7 +1995,7 @@ onUnmounted(() => {
           重命名
         </button>
         <button
-          class="text-destructive hover:bg-destructive/10 w-full flex items-center gap-2 rounded px-2 py-1.5 text-left text-sm"
+          class="w-full flex items-center gap-2 rounded px-2 py-1.5 text-left text-sm text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-500/15"
           @click="deleteAttachmentFromMenu"
         >
           删除

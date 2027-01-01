@@ -129,7 +129,13 @@ async function clearAll() {
             <Button size="xs" variant="outline" :disabled="busy" @click="restoreEntry(entry.id)">
               <RotateCcw class="mr-1 size-3.5" />恢复
             </Button>
-            <Button size="xs" variant="destructive" :disabled="busy" @click="removeEntry(entry.id)">
+            <Button
+              size="xs"
+              variant="destructive"
+              class="dark:bg-red-600 dark:hover:bg-red-500"
+              :disabled="busy"
+              @click="removeEntry(entry.id)"
+            >
               <Trash2 class="mr-1 size-3.5" />删除
             </Button>
           </div>
@@ -139,7 +145,12 @@ async function clearAll() {
         <Button variant="outline" @click="open = false">
           关闭
         </Button>
-        <Button variant="destructive" :disabled="busy || entries.length === 0" @click="clearAll">
+        <Button
+          variant="destructive"
+          class="dark:bg-red-600 dark:hover:bg-red-500"
+          :disabled="busy || entries.length === 0"
+          @click="clearAll"
+        >
           清空回收站
         </Button>
       </DialogFooter>

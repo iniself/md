@@ -834,6 +834,46 @@ export const useVaultStore = defineStore(`vault`, () => {
     return null
   }
 
+  function createMissingAttachmentCard(src: string, name: string) {
+    const card = document.createElement(`span`)
+    card.setAttribute(`data-attachment-src`, src)
+    card.setAttribute(`data-attachment-decorated`, `1`)
+    card.setAttribute(`data-attachment-missing`, `1`)
+    card.className = `docsplus-attachment-card`
+    card.style.cssText = `display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border:1px dashed currentColor;border-radius:6px;font-size:13px;line-height:1.5;letter-spacing:normal;text-decoration:none;cursor:not-allowed;opacity:.65;`
+    const icon = document.createElement(`span`)
+    icon.textContent = `⚠️`
+    const text = document.createElement(`span`)
+    text.textContent = `${name}（已被删除）`
+    card.append(icon, text)
+    return card
+  }
+
+  async function isVaultAttachmentMissing(relativePath: string): Promise<boolean> {
+    try {
+      const cleanPath = normalizeVaultPath(decodeMarkdownAttachmentPath(relativePath).replace(/^\.\//, ``))
+      if (cleanPath.startsWith(`draft-assets/`)) {
+        const root = await getDraftAssetsRoot()
+        if (!root) {
+          return true
+        }
+        const draftRelative = cleanPath.replace(/^draft-assets\//, ``)
+        return !(await desktopPathExists(resolveDesktopChildPath(root, draftRelative)))
+      }
+      if (workspace.value.kind === `vault`) {
+        const handle = getCurrentVaultHandle()
+        if (!handle) {
+          return true
+        }
+        return !(await vaultPathExists(handle, cleanPath, `file`))
+      }
+      return false
+    }
+    catch {
+      return false
+    }
+  }
+
   function createAttachmentCard(src: string, label: string, unavailable = false) {
     const card = document.createElement(`span`)
     card.setAttribute(`data-attachment-src`, src)
@@ -857,6 +897,7 @@ export const useVaultStore = defineStore(`vault`, () => {
       return
     }
     const desktop = isDesktopVaultFsSupported()
+    const missingCache = new Map<string, boolean>()
     for (const el of nodes) {
       if (el.getAttribute(`data-attachment-decorated`)) {
         continue
@@ -874,6 +915,22 @@ export const useVaultStore = defineStore(`vault`, () => {
         const card = createAttachmentCard(src, label, true)
         if (isEmbed) {
           el.replaceChildren(card)
+          el.setAttribute(`data-attachment-decorated`, `1`)
+        }
+        else {
+          el.replaceWith(card)
+        }
+        continue
+      }
+
+      if (!missingCache.has(src)) {
+        missingCache.set(src, await isVaultAttachmentMissing(src))
+      }
+      if (missingCache.get(src)) {
+        const card = createMissingAttachmentCard(src, label)
+        if (isEmbed) {
+          el.replaceChildren(card)
+          el.setAttribute(`data-attachment-missing`, `1`)
           el.setAttribute(`data-attachment-decorated`, `1`)
         }
         else {
@@ -972,9 +1029,18 @@ export const useVaultStore = defineStore(`vault`, () => {
       return
     }
     if (workspace.value.kind === `vault`) {
+      const missingCache = new Map<string, boolean>()
       for (const img of images) {
         const original = img.getAttribute(`data-vault-src`) || img.getAttribute(`src`) || ``
         if (!original || /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(original)) {
+          continue
+        }
+        if (!missingCache.has(original)) {
+          missingCache.set(original, await isVaultAttachmentMissing(original))
+        }
+        if (missingCache.get(original)) {
+          const name = decodeMarkdownAttachmentPath(original.split(`/`).pop() || original)
+          img.replaceWith(createMissingAttachmentCard(original, name))
           continue
         }
         const url = getVaultImageDisplayUrl(original)
@@ -999,7 +1065,13 @@ export const useVaultStore = defineStore(`vault`, () => {
         continue
       }
       const cleanPath = normalizeVaultPath(decodeMarkdownAttachmentPath(original).replace(/^draft-assets\//, ``))
-      const url = toVaultAssetUrl(resolveDesktopChildPath(draftRoot, cleanPath))
+      const absolutePath = resolveDesktopChildPath(draftRoot, cleanPath)
+      if (!(await desktopPathExists(absolutePath))) {
+        const name = decodeMarkdownAttachmentPath(original.split(`/`).pop() || original)
+        img.replaceWith(createMissingAttachmentCard(original, name))
+        continue
+      }
+      const url = toVaultAssetUrl(absolutePath)
       if (!url) {
         continue
       }
@@ -2559,16 +2631,18 @@ export const useVaultStore = defineStore(`vault`, () => {
     return { content: next, removed }
   }
 
-  function countAttachmentReferences(relativePath: string): number {
+  function countAttachmentReferences(relativePath: string): { current: number, other: number } {
     const source = normalizeAttachmentSource(relativePath)
     const variants = getAttachmentPathVariants(source)
     const store = useStore()
-    let count = 0
+    let current = 0
+    let other = 0
     for (const post of store.posts) {
       if (post.isFolder) {
         continue
       }
       const content = post.content || ``
+      let count = 0
       for (const variant of variants) {
         let index = 0
         while (true) {
@@ -2580,8 +2654,14 @@ export const useVaultStore = defineStore(`vault`, () => {
           index = found + variant.length
         }
       }
+      if (post.id === store.currentPostId) {
+        current += count
+      }
+      else {
+        other += count
+      }
     }
-    return count
+    return { current, other }
   }
 
   async function updateVaultReferencesForRename(
@@ -2607,26 +2687,21 @@ export const useVaultStore = defineStore(`vault`, () => {
     return changed
   }
 
-  async function removeVaultAttachmentReferences(
-    oldPath: string,
-  ) {
+  async function removeCurrentPostAttachmentReferences(oldPath: string) {
     const store = useStore()
-    let changed = 0
-    for (const post of store.posts) {
-      if (post.isFolder || !post.filePath) {
-        continue
-      }
-      const result = removeAttachmentReferencesFromMarkdown(post.content || ``, oldPath)
-      if (result.removed === 0 || result.content === post.content) {
-        continue
-      }
-      post.content = result.content
-      store.updatePostContent(post.id, result.content)
-      if (await writePostContent(post, result.content)) {
-        changed++
-      }
+    const currentPost = store.getPostById(store.currentPostId)
+    if (!currentPost || currentPost.isFolder || !currentPost.filePath) {
+      return 0
     }
-    return changed
+    const result = removeAttachmentReferencesFromMarkdown(currentPost.content || ``, oldPath)
+    if (result.removed === 0 || result.content === currentPost.content) {
+      return 0
+    }
+    currentPost.content = result.content
+    store.updatePostContent(currentPost.id, result.content)
+    await writePostContent(currentPost, result.content)
+    store.syncFileToPost(currentPost.id, result.content)
+    return result.removed
   }
 
   async function renameVaultAttachment(relativePath: string, newFileNameInput: string): Promise<boolean> {
@@ -2713,10 +2788,8 @@ export const useVaultStore = defineStore(`vault`, () => {
     try {
       await flushBeforeSwitch()
       await moveVaultNodeToTrash(handle, source, `file`)
-      const changed = await removeVaultAttachmentReferences(source)
-      const currentPath = useStore().getPostById(useStore().currentPostId)?.filePath ?? null
-      await refreshVault({ selectPath: currentPath })
-      toast.success(changed > 0 ? `附件已移到回收站，已清理 ${changed} 篇文档引用` : `附件已移到回收站`)
+      const removed = await removeCurrentPostAttachmentReferences(source)
+      toast.success(removed > 0 ? `附件已移到回收站，已移除当前文档 ${removed} 处引用` : `附件已移到回收站`)
       return true
     }
     catch (error) {

@@ -198,7 +198,10 @@ function getSaveState(post: TreeNode) {
           <DropdownMenuItem @click.stop="props.openDetailDialog(post)">
             <Info class="mr-2 size-4" /> 更多信息
           </DropdownMenuItem>
-          <DropdownMenuItem @click.stop="props.startDelPost(post.id)">
+          <DropdownMenuItem
+            class="text-red-600 focus:bg-red-50 dark:text-red-400 focus:text-red-600 dark:focus:bg-red-500/15 dark:focus:text-red-400"
+            @click.stop="props.startDelPost(post.id)"
+          >
             <Trash2 class="mr-2 size-4" /> 删除
           </DropdownMenuItem>
         </DropdownMenuContent>
