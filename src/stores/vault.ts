@@ -438,6 +438,51 @@ export const useVaultStore = defineStore(`vault`, () => {
     return doc.documentElement.outerHTML
   }
 
+  function replaceVaultPdfEmbedsForExport(html: string): string {
+    if (!html.includes(`<iframe`) || !html.includes(`data-attachment-src`)) {
+      return html
+    }
+    const doc = new DOMParser().parseFromString(html, `text/html`)
+    const iframes = Array.from(doc.querySelectorAll(`iframe`))
+    let changed = false
+    for (const iframe of iframes) {
+      const embed = iframe.closest(`[data-attachment-embed][data-attachment-src]`) || iframe.closest(`[data-attachment-src]`)
+      if (!embed) {
+        continue
+      }
+      let source = embed.getAttribute(`data-attachment-src`) || iframe.getAttribute(`data-vault-attachment-src`) || ``
+      if (!source) {
+        const rawSrc = iframe.getAttribute(`src`) || ``
+        try {
+          const parsed = new URL(rawSrc)
+          source = parsed.searchParams.get(`path`) || decodeMarkdownAttachmentPath(parsed.pathname)
+        }
+        catch {
+          source = rawSrc
+        }
+      }
+      if (!source) {
+        continue
+      }
+      const cleanPath = decodeMarkdownAttachmentPath(source.split(/[?#]/)[0])
+      const name = cleanPath.split(`/`).pop() || cleanPath
+      if (!/\.pdf$/i.test(name)) {
+        continue
+      }
+      const card = doc.createElement(`span`)
+      card.className = `docsplus-attachment-card`
+      card.style.cssText = `display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border:1px solid currentColor;border-radius:6px;font-size:13px;line-height:1.5;`
+      const icon = doc.createElement(`span`)
+      icon.textContent = `📎`
+      const text = doc.createElement(`span`)
+      text.textContent = name
+      card.append(icon, text)
+      embed.replaceWith(card)
+      changed = true
+    }
+    return changed ? doc.documentElement.outerHTML : html
+  }
+
   function getVaultImageDisplayUrl(relativePath: string): string | null {
     const handle: any = getCurrentVaultHandle()
     if (!handle?.__docsplusPath || workspace.value.kind !== `vault` || !isDesktopVaultFsSupported()) {
@@ -2766,6 +2811,7 @@ export const useVaultStore = defineStore(`vault`, () => {
     readVaultImageFile,
     readDraftAssetFile,
     inlineVaultImagesInHtml,
+    replaceVaultPdfEmbedsForExport,
     getVaultImageDisplayUrl,
     decorateVaultImages,
     decorateVaultAttachments,

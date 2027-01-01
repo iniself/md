@@ -1284,11 +1284,14 @@ export const useStore = defineStore(`store`, () => {
           mode: isElectron.value ? `protocol` : `data`,
         })
         : fullHtml
+      const htmlForExport = typeof htmlWithImages === `string`
+        ? (await import(`@/stores/vault`)).useVaultStore().replaceVaultPdfEmbedsForExport(htmlWithImages)
+        : htmlWithImages
       if (isTauri.value) {
-        await exportPDFByTauri(htmlWithImages!)
+        await exportPDFByTauri(htmlForExport!)
       }
       else {
-        await exportPDF(htmlWithImages!)
+        await exportPDF(htmlForExport!)
       }
       toast.success(`已导出 PDF`)
     }
