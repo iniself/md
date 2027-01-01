@@ -477,7 +477,18 @@ export const useVaultStore = defineStore(`vault`, () => {
       const text = doc.createElement(`span`)
       text.textContent = name
       card.append(icon, text)
-      embed.replaceWith(card)
+      let target: Element = embed
+      const figure = embed.closest(`figure`)
+      if (figure && figure.querySelectorAll(`img, video, audio, [data-attachment-embed]`).length === 1) {
+        target = figure
+      }
+      target.replaceWith(card)
+      if (target === embed) {
+        const caption = embed.nextElementSibling
+        if (caption && caption.tagName.toLowerCase() === `figcaption`) {
+          caption.remove()
+        }
+      }
       changed = true
     }
     return changed ? doc.documentElement.outerHTML : html
