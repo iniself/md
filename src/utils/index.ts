@@ -407,25 +407,24 @@ export function downloadFile(content: string, filename: string, mimeType: string
   downLink.download = filename
   downLink.style.display = `none`
 
+  let objectUrl: string | null = null
   // 检查是否是 base64 data URL
   if (content.startsWith(`data:`)) {
     downLink.href = content
   }
-  else if (mimeType === `text/html`) {
-    downLink.href = `data:text/html;charset=utf-8,${encodeURIComponent(content)}`
-  }
   else {
     const blob = new Blob([content], { type: mimeType })
-    downLink.href = URL.createObjectURL(blob)
+    objectUrl = URL.createObjectURL(blob)
+    downLink.href = objectUrl
   }
 
   document.body.appendChild(downLink)
   downLink.click()
   document.body.removeChild(downLink)
 
-  // 如果是 blob URL，释放内存
-  if (!content.startsWith(`data:`) && mimeType !== `text/html`) {
-    URL.revokeObjectURL(downLink.href)
+  // 延迟释放 blob URL，避免大文件下载尚未开始时被回收
+  if (objectUrl) {
+    setTimeout(() => URL.revokeObjectURL(objectUrl!), 5 * 60 * 1000)
   }
 }
 

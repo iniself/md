@@ -1223,8 +1223,25 @@ export const useStore = defineStore(`store`, () => {
     }
     const htmlExportStore = useHTMLExportStore()
     htmlExportStore.start()
+    let browserHandle: any = null
     try {
       const title = post.title
+      const filename = `${sanitizeTitle(title)}.html`
+      if (!isElectron.value && typeof window.showSaveFilePicker === `function`) {
+        try {
+          browserHandle = await window.showSaveFilePicker({
+            suggestedName: filename,
+            types: [{ description: `HTML 文件`, accept: { 'text/html': [`.html`] } }],
+          })
+        }
+        catch (err: any) {
+          if (err?.name === `AbortError`) {
+            return
+          }
+          console.warn(`showSaveFilePicker failed`, err)
+          browserHandle = null
+        }
+      }
       const fullHtml = await copy(`outhtml`, emit)
       const htmlWithImages = typeof fullHtml === `string`
         ? await (await import(`@/stores/vault`)).useVaultStore().inlineVaultImagesInHtml(fullHtml)
@@ -1232,7 +1249,26 @@ export const useStore = defineStore(`store`, () => {
       const htmlWithAttachments = typeof htmlWithImages === `string`
         ? await (await import(`@/stores/vault`)).useVaultStore().inlineVaultAttachmentsInHtml(htmlWithImages)
         : htmlWithImages
-      downloadFile(htmlWithAttachments as string, `${sanitizeTitle(title)}.html`, `text/html`)
+      const finalHtml = htmlWithAttachments as string
+      if (browserHandle) {
+        const writable = await browserHandle.createWritable()
+        await writable.write(finalHtml)
+        await writable.close()
+        toast.success(`已导出 HTML`)
+      }
+      else {
+        const electronAPI = (window as any).electronAPI
+        if (isElectron.value && electronAPI?.saveTextFile) {
+          const result = await electronAPI.saveTextFile(filename, finalHtml)
+          if (result?.canceled) {
+            return
+          }
+          toast.success(`已导出 HTML`)
+        }
+        else {
+          downloadFile(finalHtml, filename, `text/html`)
+        }
+      }
     }
     catch (err) {
       toast.error(`导出 HTML 失败`)

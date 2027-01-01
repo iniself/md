@@ -457,6 +457,29 @@ export const useVaultStore = defineStore(`vault`, () => {
   const HTML_ATTACHMENT_CLICK_SCRIPT = `
 (function () {
   var PREVIEW_MIME = /^(?:audio\\/|video\\/|image\\/|application\\/pdf$)/i;
+  var pdfBlobUrls = [];
+  function loadPdfEmbeds() {
+    var frames = document.querySelectorAll('iframe[data-pdf-data-url]');
+    for (var i = 0; i < frames.length; i++) {
+      (function (frame) {
+        var dataUrl = frame.getAttribute('data-pdf-data-url');
+        if (!dataUrl) return;
+        frame.removeAttribute('data-pdf-data-url');
+        fetch(dataUrl).then(function (res) { return res.blob(); }).then(function (blob) {
+          var url = URL.createObjectURL(blob);
+          pdfBlobUrls.push(url);
+          frame.setAttribute('src', url);
+        }).catch(function () {
+          frame.setAttribute('src', dataUrl);
+        });
+      })(frames[i]);
+    }
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', loadPdfEmbeds);
+  else loadPdfEmbeds();
+  window.addEventListener('beforeunload', function () {
+    for (var i = 0; i < pdfBlobUrls.length; i++) URL.revokeObjectURL(pdfBlobUrls[i]);
+  });
   document.addEventListener('click', function (event) {
     var target = event.target;
     var link = target && target.closest ? target.closest('a.docsplus-attachment-card[data-attachment-inline]') : null;
@@ -606,6 +629,7 @@ export const useVaultStore = defineStore(`vault`, () => {
     }
     let changed = false
     let hasClickableCard = false
+    let hasPdfPreview = false
     for (const el of mediaNodes) {
       const source = el.getAttribute(`data-vault-attachment-src`) || ``
       if (!source) {
@@ -619,7 +643,14 @@ export const useVaultStore = defineStore(`vault`, () => {
         const file = await readLocalAssetFile(cleanSource)
         if (file && file.size <= maxInlineBytes) {
           const dataUrl = await fileToDataUrl(file)
-          el.setAttribute(`src`, dataUrl)
+          if (el.tagName.toLowerCase() === `iframe` && /\.pdf$/i.test(name)) {
+            el.removeAttribute(`src`)
+            el.setAttribute(`data-pdf-data-url`, dataUrl)
+            hasPdfPreview = true
+          }
+          else {
+            el.setAttribute(`src`, dataUrl)
+          }
           el.removeAttribute(`data-vault-attachment-src`)
           inlined = true
           changed = true
@@ -679,7 +710,7 @@ export const useVaultStore = defineStore(`vault`, () => {
         console.warn(`Failed to inline vault attachment for HTML export: ${source}`, error)
       }
     }
-    if (hasClickableCard && !doc.getElementById(`docsplus-attachment-open-script`)) {
+    if ((hasClickableCard || hasPdfPreview) && !doc.getElementById(`docsplus-attachment-open-script`)) {
       const script = doc.createElement(`script`)
       script.id = `docsplus-attachment-open-script`
       script.textContent = HTML_ATTACHMENT_CLICK_SCRIPT

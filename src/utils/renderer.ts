@@ -594,12 +594,14 @@ export function initRenderer(opts: IOpts): RendererAPI {
         const captionAttr = AUDIO_ATTACHMENT_EXTS.has(ext) && caption
           ? ` data-attachment-caption="${escapeHtmlAttr(caption)}"`
           : ``
-        const embedHtml = `<div class="docsplus-attachment-embed" data-attachment-src="${escapeHtmlAttr(href)}" data-attachment-embed="1"${captionAttr}><span class="docsplus-attachment-label">${escapeHtmlAttr(label)}</span></div>`
+        const isMediaFigure = MEDIA_ATTACHMENT_EXTS.has(ext) && !AUDIO_ATTACHMENT_EXTS.has(ext)
+        const embedMargin = isMediaFigure ? `` : ` style="margin:1.5em 8px;"`
+        const embedHtml = `<div class="docsplus-attachment-embed" data-attachment-src="${escapeHtmlAttr(href)}" data-attachment-embed="1"${embedMargin}${captionAttr}><span class="docsplus-attachment-label">${escapeHtmlAttr(label)}</span></div>`
         if (AUDIO_ATTACHMENT_EXTS.has(ext)) {
           return embedHtml
         }
-        if (MEDIA_ATTACHMENT_EXTS.has(ext)) {
-          const figureAllStyles = styles(`figure`, `; margin: 0 auto`)
+        if (isMediaFigure) {
+          const figureAllStyles = styles(`figure`, `; margin: 1.5em auto`)
           const subText = styledContent(`figcaption`, caption)
           return `<figure ${figureAllStyles}>${embedHtml}${subText}</figure>`
         }
