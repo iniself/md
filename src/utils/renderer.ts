@@ -287,6 +287,12 @@ function escapeHtmlAttr(value: string) {
     .replace(/>/g, `&gt;`)
 }
 
+function renderLocalAttachmentLink(href: string, text?: string | null): string {
+  const fileName = getAttachmentName(href)
+  const linkTitle = text || fileName
+  return `<a href="${escapeHtmlAttr(href)}" class="docsplus-attachment-link" data-attachment-src="${escapeHtmlAttr(href)}" title="${escapeHtmlAttr(linkTitle)}" style="text-decoration:none;cursor:pointer;">${escapeHtmlAttr(fileName)}</a>`
+}
+
 export function initRenderer(opts: IOpts): RendererAPI {
   const footnotes: [number, string, string][] = []
   let footnoteIndex: number = 0
@@ -587,25 +593,25 @@ export function initRenderer(opts: IOpts): RendererAPI {
       const store = useStore()
 
       if (isLocalAttachmentHref(href) && !IMAGE_ATTACHMENT_EXTS.has(getAttachmentExt(href))) {
+        const ext = getAttachmentExt(href)
+        if (!MEDIA_ATTACHMENT_EXTS.has(ext)) {
+          return renderLocalAttachmentLink(href, text)
+        }
         const name = getAttachmentName(href)
         const label = text || name
-        const ext = getAttachmentExt(href)
         const caption = transform(opts.legend!, text, title)
-        const captionAttr = AUDIO_ATTACHMENT_EXTS.has(ext) && caption
+        const isAudio = AUDIO_ATTACHMENT_EXTS.has(ext)
+        const captionAttr = isAudio && caption
           ? ` data-attachment-caption="${escapeHtmlAttr(caption)}"`
           : ``
-        const isMediaFigure = MEDIA_ATTACHMENT_EXTS.has(ext) && !AUDIO_ATTACHMENT_EXTS.has(ext)
-        const embedMargin = isMediaFigure ? `` : ` style="margin:1.5em 8px;"`
+        const embedMargin = isAudio ? ` style="margin:1.5em 8px;"` : ``
         const embedHtml = `<div class="docsplus-attachment-embed" data-attachment-src="${escapeHtmlAttr(href)}" data-attachment-embed="1"${embedMargin}${captionAttr}><span class="docsplus-attachment-label">${escapeHtmlAttr(label)}</span></div>`
-        if (AUDIO_ATTACHMENT_EXTS.has(ext)) {
+        if (isAudio) {
           return embedHtml
         }
-        if (isMediaFigure) {
-          const figureAllStyles = styles(`figure`, `; margin: 1.5em auto`)
-          const subText = styledContent(`figcaption`, caption)
-          return `<figure ${figureAllStyles}>${embedHtml}${subText}</figure>`
-        }
-        return embedHtml
+        const figureAllStyles = styles(`figure`, `; margin: 1.5em auto`)
+        const subText = styledContent(`figcaption`, caption)
+        return `<figure ${figureAllStyles}>${embedHtml}${subText}</figure>`
       }
 
       const figureStyleParts = []
@@ -656,9 +662,7 @@ export function initRenderer(opts: IOpts): RendererAPI {
       const store = useStore()
       const parsedText = this.parser.parseInline(tokens)
       if (isLocalAttachmentHref(href)) {
-        const fileName = getAttachmentName(href)
-        const linkTitle = text || fileName
-        return `<a href="${escapeHtmlAttr(href)}" class="docsplus-attachment-link" data-attachment-src="${escapeHtmlAttr(href)}" title="${escapeHtmlAttr(linkTitle)}" style="text-decoration:none;cursor:pointer;">${escapeHtmlAttr(fileName)}</a>`
+        return renderLocalAttachmentLink(href, text)
       }
       if (href.startsWith(`https://mp.weixin.qq.com`)) {
         return `<a href="${href}" title="${title || text}" ${styles(`wx_link`)}>${parsedText}</a>`

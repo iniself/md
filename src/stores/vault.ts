@@ -532,7 +532,7 @@ export const useVaultStore = defineStore(`vault`, () => {
   function createExportAttachmentCard(doc: Document, name: string) {
     const card = doc.createElement(`span`)
     card.className = `docsplus-attachment-card`
-    card.style.cssText = `display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border:1px solid currentColor;border-radius:6px;font-size:13px;line-height:1.5;`
+    card.style.cssText = `display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border:1px solid currentColor;border-radius:6px;font-size:13px;line-height:1.5;letter-spacing:normal;`
     const icon = doc.createElement(`span`)
     icon.textContent = `📎`
     const text = doc.createElement(`span`)
@@ -773,7 +773,7 @@ export const useVaultStore = defineStore(`vault`, () => {
     card.setAttribute(`data-attachment-src`, src)
     card.setAttribute(`data-attachment-decorated`, `1`)
     card.className = `docsplus-attachment-card`
-    card.style.cssText = `display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border:1px ${unavailable ? `dashed` : `solid`} currentColor;border-radius:6px;font-size:13px;line-height:1.5;text-decoration:none;cursor:${unavailable ? `not-allowed` : `pointer`};opacity:${unavailable ? `.65` : `1`};`
+    card.style.cssText = `display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border:1px ${unavailable ? `dashed` : `solid`} currentColor;border-radius:6px;font-size:13px;line-height:1.5;letter-spacing:normal;text-decoration:none;cursor:${unavailable ? `not-allowed` : `pointer`};opacity:${unavailable ? `.65` : `1`};`
     const icon = document.createElement(`span`)
     icon.textContent = unavailable ? `⚠️` : `📎`
     const text = document.createElement(`span`)
