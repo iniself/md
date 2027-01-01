@@ -610,6 +610,46 @@ export const useVaultStore = defineStore(`vault`, () => {
     })
   }
 
+  function removeLocalAttachmentsForPlatformCopy(doc: Document) {
+    const localMediaSelector = [
+      `[data-attachment-src]`,
+      `[data-attachment-embed]`,
+      `[data-vault-attachment-src]`,
+      `.docsplus-attachment-card`,
+      `img[data-vault-src]`,
+      `img[src^="docsplus-file:"]`,
+      `img[src^="docsplus:"]`,
+    ].join(`, `)
+    doc.querySelectorAll(`figure`).forEach((figure) => {
+      if (figure.querySelector(localMediaSelector)) {
+        figure.remove()
+      }
+    })
+    doc.querySelectorAll(`[data-attachment-src], [data-attachment-embed], [data-vault-attachment-src], .docsplus-attachment-card`).forEach((el) => {
+      if (doc.contains(el)) {
+        el.remove()
+      }
+    })
+    doc.querySelectorAll(`img`).forEach((img) => {
+      const src = img.getAttribute(`src`) || ``
+      if (!img.hasAttribute(`data-vault-src`) && !/^(?:docsplus-file|docsplus):/i.test(src) && !/^(?:\.\/)?(?:assets|draft-assets)\//i.test(src)) {
+        return
+      }
+      const figure = img.closest(`figure`)
+      if (figure) {
+        figure.remove()
+      }
+      else {
+        img.remove()
+      }
+    })
+    doc.querySelectorAll(`p`).forEach((p) => {
+      if (!p.textContent?.trim() && p.children.length === 0) {
+        p.remove()
+      }
+    })
+  }
+
   async function inlineVaultAttachmentsInHtml(
     html: string,
     options: { maxInlineBytes?: number } = {},
@@ -3061,6 +3101,7 @@ export const useVaultStore = defineStore(`vault`, () => {
     readDraftAssetFile,
     inlineVaultImagesInHtml,
     inlineVaultAttachmentsInHtml,
+    removeLocalAttachmentsForPlatformCopy,
     replaceVaultPdfEmbedsForExport,
     getVaultImageDisplayUrl,
     decorateVaultImages,

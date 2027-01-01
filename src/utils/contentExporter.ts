@@ -255,6 +255,10 @@ export default async function copy(mode: string, emit: EmitFn): Promise<void | s
           const tempDoc = new DOMParser().parseFromString(cleanedHtml, `text/html`)
           // Inline local sticker images so exported HTML keeps working.
           await inlineEmojiImages(tempDoc)
+          if (mode === `txt` || mode === `zhihu`) {
+            const { useVaultStore } = await import(`@/stores/vault`)
+            useVaultStore().removeLocalAttachmentsForPlatformCopy(tempDoc)
+          }
           let cleanedHtmlFinal = ``
 
           if (mode === `txt` || mode === `html` || mode === `outhtml` || mode === `pdf`) {
