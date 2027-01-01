@@ -62,6 +62,7 @@ interface VaultTrashRecord {
   originalPath: string
   trashPath: string
   deletedAt: number
+  batchId?: string
 }
 
 interface DraftTrashRecord {
@@ -928,13 +929,19 @@ export const useVaultStore = defineStore(`vault`, () => {
       }
       else if (ext === `pdf`) {
         const wrapper = document.createElement(`div`)
-        wrapper.style.cssText = `width:100%;`
+        wrapper.style.cssText = `position:relative;width:100%;`
         const iframe = document.createElement(`iframe`)
         iframe.src = url
         iframe.setAttribute(`data-vault-attachment-src`, src)
         iframe.style.cssText = `width:100%;height:480px;border:1px solid rgba(128,128,128,.35);border-radius:6px;`
         iframe.setAttribute(`title`, name)
         wrapper.appendChild(iframe)
+        const menuButton = document.createElement(`button`)
+        menuButton.type = `button`
+        menuButton.setAttribute(`data-attachment-menu-btn`, `1`)
+        menuButton.textContent = `⋯`
+        menuButton.style.cssText = `position:absolute;top:6px;right:6px;z-index:2;width:26px;height:26px;border:1px solid rgba(128,128,128,.35);border-radius:6px;background:rgba(255,255,255,.85);color:#333;font-size:16px;line-height:1;cursor:pointer;`
+        wrapper.appendChild(menuButton)
         media = wrapper
       }
       else {
@@ -2463,6 +2470,7 @@ export const useVaultStore = defineStore(`vault`, () => {
     sourcePath: string,
     kind: `file` | `folder`,
     displayName?: string,
+    batchId?: string,
   ) {
     const normalizedSource = normalizeVaultPath(sourcePath)
     const dateDir = getDateDirName()
@@ -2480,8 +2488,245 @@ export const useVaultStore = defineStore(`vault`, () => {
       originalPath: normalizedSource,
       trashPath,
       deletedAt: Date.now(),
+      ...(batchId ? { batchId } : {}),
     })
     await writeVaultTrashRecords(handle, records)
+  }
+
+  function normalizeAttachmentSource(relativePath: string) {
+    return normalizeVaultPath(decodeMarkdownAttachmentPath(relativePath).replace(/^\.\//, ``))
+  }
+
+  function escapeRegExpText(value: string) {
+    return value.replace(/[.*+?^${}()|[\]\\]/g, `\\$&`)
+  }
+
+  function extractVaultAssetRefs(content: string): string[] {
+    const refs = new Set<string>()
+    const regex = /assets\/[^\s)"'<>]+/g
+    for (const match of (content || ``).matchAll(regex)) {
+      const decoded = decodeMarkdownAttachmentPath(match[0]).split(/[?#]/)[0]
+      if (!decoded) {
+        continue
+      }
+      try {
+        refs.add(normalizeVaultPath(decoded))
+      }
+      catch {
+        // Ignore malformed references.
+      }
+    }
+    return [...refs]
+  }
+
+  function getAttachmentPathVariants(relativePath: string) {
+    const variants = new Set<string>()
+    const encoded = encodeMarkdownAttachmentPath(relativePath)
+    variants.add(encoded)
+    variants.add(relativePath)
+    return [...variants].filter(Boolean)
+  }
+
+  function replaceAttachmentPathInMarkdown(content: string, oldPath: string, newPath: string) {
+    let next = content
+    const oldEncoded = encodeMarkdownAttachmentPath(oldPath)
+    const newEncoded = encodeMarkdownAttachmentPath(newPath)
+    const replacements = new Map<string, string>()
+    replacements.set(oldEncoded, newEncoded)
+    if (oldPath !== oldEncoded) {
+      replacements.set(oldPath, newPath)
+    }
+    for (const [from, to] of replacements) {
+      next = next.split(from).join(to)
+    }
+    return next
+  }
+
+  function removeAttachmentReferencesFromMarkdown(content: string, oldPath: string) {
+    let next = content
+    let removed = 0
+    for (const variant of getAttachmentPathVariants(oldPath)) {
+      const pattern = new RegExp(
+        `!?\\[[^\\]\\n]*\\]\\((?:<)?(?:\\.\\/)?${escapeRegExpText(variant)}(?:\\s+[^)\\n]*)?\\)`,
+        `g`,
+      )
+      next = next.replace(pattern, () => {
+        removed++
+        return ``
+      })
+    }
+    next = next.replace(/[ \t]+\n/g, `\n`).replace(/\n{3,}/g, `\n\n`)
+    return { content: next, removed }
+  }
+
+  function countAttachmentReferences(relativePath: string): number {
+    const source = normalizeAttachmentSource(relativePath)
+    const variants = getAttachmentPathVariants(source)
+    const store = useStore()
+    let count = 0
+    for (const post of store.posts) {
+      if (post.isFolder) {
+        continue
+      }
+      const content = post.content || ``
+      for (const variant of variants) {
+        let index = 0
+        while (true) {
+          const found = content.indexOf(variant, index)
+          if (found === -1) {
+            break
+          }
+          count++
+          index = found + variant.length
+        }
+      }
+    }
+    return count
+  }
+
+  async function updateVaultReferencesForRename(
+    oldPath: string,
+    newPath: string,
+  ) {
+    const store = useStore()
+    let changed = 0
+    for (const post of store.posts) {
+      if (post.isFolder || !post.filePath) {
+        continue
+      }
+      const next = replaceAttachmentPathInMarkdown(post.content || ``, oldPath, newPath)
+      if (next === post.content) {
+        continue
+      }
+      post.content = next
+      store.updatePostContent(post.id, next)
+      if (await writePostContent(post, next)) {
+        changed++
+      }
+    }
+    return changed
+  }
+
+  async function removeVaultAttachmentReferences(
+    oldPath: string,
+  ) {
+    const store = useStore()
+    let changed = 0
+    for (const post of store.posts) {
+      if (post.isFolder || !post.filePath) {
+        continue
+      }
+      const result = removeAttachmentReferencesFromMarkdown(post.content || ``, oldPath)
+      if (result.removed === 0 || result.content === post.content) {
+        continue
+      }
+      post.content = result.content
+      store.updatePostContent(post.id, result.content)
+      if (await writePostContent(post, result.content)) {
+        changed++
+      }
+    }
+    return changed
+  }
+
+  async function renameVaultAttachment(relativePath: string, newFileNameInput: string): Promise<boolean> {
+    if (workspace.value.kind !== `vault`) {
+      return false
+    }
+    const handle = getCurrentVaultHandle()
+    if (!handle) {
+      return false
+    }
+    let source = ``
+    try {
+      source = normalizeAttachmentSource(relativePath)
+    }
+    catch {
+      return false
+    }
+    if (!source.startsWith(`assets/`)) {
+      return false
+    }
+    const { parent, name: oldName } = splitVaultPath(source)
+    const oldExtIndex = oldName.lastIndexOf(`.`)
+    const oldExt = oldExtIndex > 0 ? oldName.slice(oldExtIndex) : ``
+    let newName = newFileNameInput.trim()
+    if (!newName) {
+      toast.error(`文件名不能为空`)
+      return false
+    }
+    if (newName.lastIndexOf(`.`) <= 0 && oldExt) {
+      newName = `${newName}${oldExt}`
+    }
+    const validationError = validateAttachmentFileName(newName)
+    if (validationError) {
+      toast.error(validationError)
+      return false
+    }
+    if (newName === oldName) {
+      return true
+    }
+    const newPath = joinVaultPath(parent, newName)
+    if (await vaultPathExists(handle, newPath)) {
+      toast.error(`目标位置已存在同名文件`)
+      return false
+    }
+    isBusy.value = true
+    try {
+      await flushBeforeSwitch()
+      await moveVaultPath(handle, source, newPath, `file`)
+      const changed = await updateVaultReferencesForRename(source, newPath)
+      const currentPath = useStore().getPostById(useStore().currentPostId)?.filePath ?? null
+      await refreshVault({ selectPath: currentPath })
+      toast.success(changed > 0 ? `已重命名并更新 ${changed} 篇文档引用` : `已重命名`)
+      return true
+    }
+    catch (error) {
+      console.error(`Failed to rename attachment:`, error)
+      toast.error(`重命名附件失败`)
+      return false
+    }
+    finally {
+      isBusy.value = false
+    }
+  }
+
+  async function deleteVaultAttachment(relativePath: string): Promise<boolean> {
+    if (workspace.value.kind !== `vault`) {
+      return false
+    }
+    const handle = getCurrentVaultHandle()
+    if (!handle) {
+      return false
+    }
+    let source = ``
+    try {
+      source = normalizeAttachmentSource(relativePath)
+    }
+    catch {
+      return false
+    }
+    if (!source.startsWith(`assets/`) || !(await vaultPathExists(handle, source, `file`))) {
+      return false
+    }
+    isBusy.value = true
+    try {
+      await flushBeforeSwitch()
+      await moveVaultNodeToTrash(handle, source, `file`)
+      const changed = await removeVaultAttachmentReferences(source)
+      const currentPath = useStore().getPostById(useStore().currentPostId)?.filePath ?? null
+      await refreshVault({ selectPath: currentPath })
+      toast.success(changed > 0 ? `附件已移到回收站，已清理 ${changed} 篇文档引用` : `附件已移到回收站`)
+      return true
+    }
+    catch (error) {
+      console.error(`Failed to delete attachment:`, error)
+      toast.error(`删除附件失败`)
+      return false
+    }
+    finally {
+      isBusy.value = false
+    }
   }
 
   async function trashVaultAttachment(relativeAssetPath: string): Promise<boolean> {
@@ -2489,7 +2734,13 @@ export const useVaultStore = defineStore(`vault`, () => {
     if (!handle || workspace.value.kind !== `vault`) {
       return false
     }
-    const normalized = normalizeVaultPath(relativeAssetPath.replace(/^\.\//, ``))
+    let normalized = ``
+    try {
+      normalized = normalizeAttachmentSource(relativeAssetPath)
+    }
+    catch {
+      return false
+    }
     if (!normalized.startsWith(`assets/`) || !(await vaultPathExists(handle, normalized, `file`))) {
       return false
     }
@@ -2698,24 +2949,70 @@ export const useVaultStore = defineStore(`vault`, () => {
       return false
     }
     const record = records[index]
-    const targetPath = await findAvailableVaultPath(handle, record.originalPath)
-    try {
-      await moveVaultPath(
-        handle,
-        record.trashPath,
-        targetPath,
-        record.kind === `folder` ? `directory` : `file`,
-      )
+    const batchId = record.batchId
+    const toRestore = record.kind !== `asset` && batchId
+      ? records.filter(item => item.id === record.id || item.batchId === batchId)
+      : [record]
+    toRestore.sort((a, b) => {
+      if (a.id === record.id) {
+        return -1
+      }
+      if (b.id === record.id) {
+        return 1
+      }
+      return 0
+    })
+    const restoredEntries: VaultTrashRecord[] = []
+    const pathChanges = new Map<string, string>()
+    const restoredMarkdownPaths: string[] = []
+    for (const entry of toRestore) {
+      try {
+        const targetPath = await findAvailableVaultPath(handle, entry.originalPath)
+        await moveVaultPath(
+          handle,
+          entry.trashPath,
+          targetPath,
+          entry.kind === `folder` ? `directory` : `file`,
+        )
+        restoredEntries.push(entry)
+        if (targetPath !== entry.originalPath) {
+          pathChanges.set(entry.originalPath, targetPath)
+        }
+        if (/\.md$/i.test(targetPath)) {
+          restoredMarkdownPaths.push(targetPath)
+        }
+      }
+      catch (error) {
+        console.error(`Failed to restore trash entry:`, error)
+        toast.error(`恢复「${entry.name}」失败`)
+      }
     }
-    catch (error) {
-      console.error(`Failed to restore trash entry:`, error)
-      toast.error(`恢复失败`)
+    if (restoredEntries.length === 0) {
       return false
     }
-    records.splice(index, 1)
-    await writeVaultTrashRecords(handle, records)
-    const restoredFilePath = /\.md$/i.test(targetPath) ? targetPath : null
-    await refreshVault({ selectPath: restoredFilePath })
+    if (pathChanges.size > 0 && restoredMarkdownPaths.length > 0) {
+      for (const markdownPath of restoredMarkdownPaths) {
+        try {
+          const content = await readVaultFile(handle, markdownPath)
+          let next = content
+          for (const [oldPath, newPath] of pathChanges) {
+            next = replaceAttachmentPathInMarkdown(next, oldPath, newPath)
+          }
+          if (next !== content) {
+            await writeVaultFile(handle, markdownPath, next)
+          }
+        }
+        catch {
+          // Ignore reference refresh failures for restored documents.
+        }
+      }
+    }
+    const restoredIds = new Set(restoredEntries.map(entry => entry.id))
+    await writeVaultTrashRecords(handle, records.filter(item => !restoredIds.has(item.id)))
+    const restoredMainPath = restoredEntries
+      .map(entry => entry.kind === `asset` ? `` : pathChanges.get(entry.originalPath) || entry.originalPath)
+      .find(path => /\.md$/i.test(path)) || null
+    await refreshVault({ selectPath: restoredMainPath })
     toast.success(`已恢复`)
     return true
   }
@@ -2746,14 +3043,21 @@ export const useVaultStore = defineStore(`vault`, () => {
     if (index === -1) {
       return false
     }
-    const [record] = records.splice(index, 1)
-    try {
-      await removeVaultPath(handle, record.trashPath, record.kind === `folder` ? `directory` : `file`)
+    const record = records[index]
+    const batchId = record.batchId
+    const toDelete = record.kind !== `asset` && batchId
+      ? records.filter(item => item.id === record.id || item.batchId === batchId)
+      : [record]
+    for (const entry of toDelete) {
+      try {
+        await removeVaultPath(handle, entry.trashPath, entry.kind === `folder` ? `directory` : `file`)
+      }
+      catch {
+        // Ignore already missing trash files.
+      }
     }
-    catch {
-      // Ignore already missing trash files.
-    }
-    await writeVaultTrashRecords(handle, records)
+    const deleteIds = new Set(toDelete.map(entry => entry.id))
+    await writeVaultTrashRecords(handle, records.filter(item => !deleteIds.has(item.id)))
     toast.success(`已永久删除`)
     return true
   }
@@ -2908,9 +3212,43 @@ export const useVaultStore = defineStore(`vault`, () => {
         currentPost.filePath === path
         || (currentPost.filePath?.startsWith(`${path}/`) ?? false)
       )
-      await moveVaultNodeToTrash(handle, path, node.isFolder ? `folder` : `file`, node.title)
+      const deletedIds = new Set([id, ...(node.isFolder ? store.getDescendantIds(id) : [])])
+      const deletedPosts = store.posts.filter(post => deletedIds.has(post.id) && !post.isFolder)
+      const deletedRefs = new Set<string>()
+      for (const post of deletedPosts) {
+        for (const ref of extractVaultAssetRefs(post.content || ``)) {
+          deletedRefs.add(ref)
+        }
+      }
+      const remainingRefs = new Set<string>()
+      for (const post of store.posts) {
+        if (post.isFolder || deletedIds.has(post.id)) {
+          continue
+        }
+        for (const ref of extractVaultAssetRefs(post.content || ``)) {
+          remainingRefs.add(ref)
+        }
+      }
+      const batchId = uuid()
+      await moveVaultNodeToTrash(handle, path, node.isFolder ? `folder` : `file`, node.title, batchId)
+      const sharedAssetRefs: string[] = []
+      for (const assetPath of deletedRefs) {
+        if (remainingRefs.has(assetPath)) {
+          continue
+        }
+        try {
+          if (!(await vaultPathExists(handle, assetPath, `file`))) {
+            continue
+          }
+          await moveVaultNodeToTrash(handle, assetPath, `file`, splitVaultPath(assetPath).name, batchId)
+        }
+        catch (error) {
+          console.warn(`Failed to move attachment to trash: ${assetPath}`, error)
+          sharedAssetRefs.push(splitVaultPath(assetPath).name)
+        }
+      }
       await refreshVault({ preferredId: deletingCurrent ? null : store.currentPostId })
-      toast.success(`已移到回收站`)
+      toast.success(sharedAssetRefs.length > 0 ? `已移到回收站（部分附件移动失败）` : `已移到回收站`)
       return true
     }
     catch (err: any) {
@@ -3543,6 +3881,9 @@ export const useVaultStore = defineStore(`vault`, () => {
     removeLocalAttachmentsForPlatformCopy,
     replaceVaultPdfEmbedsForExport,
     trashVaultAttachment,
+    renameVaultAttachment,
+    deleteVaultAttachment,
+    countAttachmentReferences,
     listTrashEntries,
     restoreTrashEntry,
     permanentlyDeleteTrashEntry,

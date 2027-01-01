@@ -22,12 +22,13 @@ import { SearchTab } from '@/components/ui/search-tab'
 import LegacyImageMigrationDialog from '@/components/Vault/LegacyImageMigrationDialog.vue'
 import SaveDraftToVaultDialog from '@/components/Vault/SaveDraftToVaultDialog.vue'
 import getImgHostOptions from '@/composables/imageHostOptions'
+import { useCustomConfirmDialog } from '@/composables/useCustomConfirmDialog'
 import { altKey, altSign, ctrlKey, ctrlSign } from '@/config'
 import { infographicDSLStore, mathDSLStore, mermaidDSLStore } from '@/lib/utils'
 import { useEmojiStore } from '@/stores/emoji'
 import { useVaultStore } from '@/stores/vault'
 import { checkImage, formatFileSize, toBase64 } from '@/utils'
-import { encodeMarkdownAttachmentPath, escapeMarkdownLinkText } from '@/utils/attachments'
+import { decodeMarkdownAttachmentPath, encodeMarkdownAttachmentPath, escapeMarkdownLinkText } from '@/utils/attachments'
 import { createExtraKeys, insertSnippet } from '@/utils/editor'
 import { ensureFluentLoaded } from '@/utils/emojiRegistry'
 import fetch from '@/utils/fetch'
@@ -102,6 +103,158 @@ const {
 } = useAIPolish()
 
 const previewRef = useTemplateRef<HTMLDivElement>(`previewRef`)
+
+const { confirm: confirmAttachmentAction, dialog: attachmentConfirmDialog } = useCustomConfirmDialog()
+interface PreviewAttachmentMenuState {
+  x: number
+  y: number
+  src: string
+  kind: `image` | `media` | `pdf` | `attachment`
+}
+const attachmentMenu = ref<PreviewAttachmentMenuState | null>(null)
+const isOpenAttachmentRenameDialog = ref(false)
+const attachmentRenameSrc = ref(``)
+const attachmentRenameInput = ref(``)
+
+function getAttachmentDisplayName(src: string) {
+  const clean = src.split(/[?#]/)[0]
+  const name = clean.split(`/`).pop() || src
+  try {
+    return decodeURIComponent(name)
+  }
+  catch {
+    return name
+  }
+}
+
+function findPreviewAttachment(target: HTMLElement) {
+  if (!vaultStore.isVaultWorkspace) {
+    return null
+  }
+  const card = target.closest(`.docsplus-attachment-card[data-attachment-src]`) as HTMLElement | null
+  if (card) {
+    const src = card.getAttribute(`data-attachment-src`) || ``
+    if (src) {
+      return { src, kind: `attachment` as const }
+    }
+  }
+  const localImage = target.closest(`img[data-vault-src]`) as HTMLImageElement | null
+  if (localImage) {
+    const src = localImage.getAttribute(`data-vault-src`) || ``
+    if (src) {
+      return { src, kind: `image` as const }
+    }
+  }
+  const figure = target.closest(`figure`)
+  if (figure) {
+    const figureImage = figure.querySelector(`img[data-vault-src]`) as HTMLImageElement | null
+    if (figureImage) {
+      const src = figureImage.getAttribute(`data-vault-src`) || ``
+      if (src) {
+        return { src, kind: `image` as const }
+      }
+    }
+  }
+  const embed = target.closest(`[data-attachment-embed][data-attachment-src]`) as HTMLElement | null
+  if (embed) {
+    const src = embed.getAttribute(`data-attachment-src`) || ``
+    if (src) {
+      const ext = decodeMarkdownAttachmentPath(src.split(`.`).pop()?.split(/[?#]/)[0] || ``).toLowerCase()
+      return { src, kind: ext === `pdf` ? `pdf` as const : `media` as const }
+    }
+  }
+  return null
+}
+
+function onPreviewAttachmentContextMenu(e: MouseEvent) {
+  const info = findPreviewAttachment(e.target as HTMLElement)
+  if (!info) {
+    return
+  }
+  e.preventDefault()
+  e.stopPropagation()
+  attachmentMenu.value = {
+    x: e.clientX,
+    y: e.clientY,
+    ...info,
+  }
+}
+
+function closeAttachmentMenu() {
+  attachmentMenu.value = null
+}
+
+function onPreviewAttachmentMenuButtonClick(e: MouseEvent) {
+  const button = (e.target as HTMLElement).closest(`[data-attachment-menu-btn]`) as HTMLElement | null
+  if (!button) {
+    return false
+  }
+  const embed = button.closest(`[data-attachment-embed][data-attachment-src]`) as HTMLElement | null
+  const src = embed?.getAttribute(`data-attachment-src`) || ``
+  if (!src) {
+    return true
+  }
+  e.preventDefault()
+  e.stopPropagation()
+  const rect = button.getBoundingClientRect()
+  attachmentMenu.value = {
+    x: rect.left,
+    y: rect.bottom + 4,
+    src,
+    kind: `pdf`,
+  }
+  return true
+}
+
+async function openAttachmentFromMenu() {
+  const menu = attachmentMenu.value
+  attachmentMenu.value = null
+  if (menu) {
+    await vaultStore.openAttachment(menu.src)
+  }
+}
+
+function startRenameAttachmentFromMenu() {
+  const menu = attachmentMenu.value
+  if (!menu) {
+    return
+  }
+  attachmentMenu.value = null
+  attachmentRenameSrc.value = menu.src
+  attachmentRenameInput.value = getAttachmentDisplayName(menu.src)
+  isOpenAttachmentRenameDialog.value = true
+}
+
+async function confirmRenameAttachment() {
+  if (!attachmentRenameSrc.value) {
+    return
+  }
+  const ok = await vaultStore.renameVaultAttachment(attachmentRenameSrc.value, attachmentRenameInput.value)
+  if (ok) {
+    isOpenAttachmentRenameDialog.value = false
+  }
+}
+
+async function deleteAttachmentFromMenu() {
+  const menu = attachmentMenu.value
+  if (!menu) {
+    return
+  }
+  attachmentMenu.value = null
+  const refCount = vaultStore.countAttachmentReferences(menu.src)
+  const description = refCount > 0
+    ? `该附件在 ${refCount} 处被引用，确认后会清理这些引用并将附件移到回收站，是否继续？`
+    : `附件将移到回收站，保留 90 天后自动清理，是否继续？`
+  const ok = await confirmAttachmentAction({
+    title: `删除附件`,
+    description,
+    confirmText: `移到回收站`,
+  })
+  if (!ok) {
+    return
+  }
+  await vaultStore.deleteVaultAttachment(menu.src)
+}
 
 const timeout = ref<NodeJS.Timeout>()
 
@@ -289,6 +442,9 @@ const showContentType = ref<'image' | 'svg'>('image')
 const contentOrUrl = ref('')
 
 async function onPreviewContextMenu(e: MouseEvent) {
+  if (onPreviewAttachmentMenuButtonClick(e)) {
+    return
+  }
   const attachmentEl = (e.target as HTMLElement).closest(`[data-attachment-open]`) as HTMLElement | null
   if (attachmentEl) {
     e.preventDefault()
@@ -353,7 +509,9 @@ function attachPreviewListener() {
     return
   }
   el.removeEventListener(`click`, onPreviewContextMenu)
+  el.removeEventListener(`contextmenu`, onPreviewAttachmentContextMenu)
   el.addEventListener(`click`, onPreviewContextMenu)
+  el.addEventListener(`contextmenu`, onPreviewAttachmentContextMenu)
 }
 
 onMounted(() => {
@@ -362,13 +520,16 @@ onMounted(() => {
       leftAndRightScroll()
     }
   }, 300)
+  document.addEventListener(`click`, closeAttachmentMenu)
 })
 
 onUnmounted(() => {
+  document.removeEventListener(`click`, closeAttachmentMenu)
   const el = previewRef.value
   if (!el)
     return
   el.removeEventListener(`click`, onPreviewContextMenu)
+  el.removeEventListener(`contextmenu`, onPreviewAttachmentContextMenu)
 })
 
 const searchTabRef
@@ -1807,6 +1968,60 @@ onUnmounted(() => {
         </AlertDialogContent>
       </AlertDialog>
       <MathEditorDialog v-model:open="showMathDialog" v-model:math-latex="mathLatex" @confirm="insertMath" />
+
+      <div
+        v-if="attachmentMenu"
+        class="bg-popover text-popover-foreground fixed z-[9999] min-w-32 border rounded-md p-1 shadow-md"
+        :style="{
+          left: `${attachmentMenu.x}px`,
+          top: `${attachmentMenu.y}px`,
+        }"
+        @click.stop
+      >
+        <button
+          class="hover:bg-accent hover:text-accent-foreground w-full flex items-center gap-2 rounded px-2 py-1.5 text-left text-sm"
+          @click="openAttachmentFromMenu"
+        >
+          打开
+        </button>
+        <button
+          class="hover:bg-accent hover:text-accent-foreground w-full flex items-center gap-2 rounded px-2 py-1.5 text-left text-sm"
+          @click="startRenameAttachmentFromMenu"
+        >
+          重命名
+        </button>
+        <button
+          class="text-destructive hover:bg-destructive/10 w-full flex items-center gap-2 rounded px-2 py-1.5 text-left text-sm"
+          @click="deleteAttachmentFromMenu"
+        >
+          删除
+        </button>
+      </div>
+
+      <Dialog v-model:open="isOpenAttachmentRenameDialog">
+        <DialogContent class="sm:max-w-[425px]">
+          <DialogHeader>
+            <DialogTitle>重命名附件</DialogTitle>
+            <DialogDescription>
+              重命名后会同步更新全仓 Markdown 引用；不填写扩展名时保留原扩展名。
+            </DialogDescription>
+          </DialogHeader>
+          <Input
+            v-model="attachmentRenameInput"
+            @keyup.enter="confirmRenameAttachment"
+          />
+          <DialogFooter>
+            <Button variant="outline" @click="isOpenAttachmentRenameDialog = false">
+              取消
+            </Button>
+            <Button @click="confirmRenameAttachment">
+              保存
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <component :is="attachmentConfirmDialog" />
     </main>
 
     <Footer />
