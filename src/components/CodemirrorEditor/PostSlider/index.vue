@@ -1,7 +1,6 @@
 <script setup lang="ts">
-import { ArrowUpNarrowWide, ChevronsDownUp, ChevronsUpDown, FileSearch, FolderPlus, PlusSquare, Regex, Replace, ReplaceAll, Search, Trash2, X } from 'lucide-vue-next'
+import { ArrowUpNarrowWide, ChevronsDownUp, ChevronsUpDown, FileSearch, FolderPlus, PlusSquare, Regex, Replace, ReplaceAll, Search, X } from 'lucide-vue-next'
 import DiffViewer from '@/components/CodemirrorEditor/DiffViewer.vue'
-import TrashDialog from '@/components/Vault/TrashDialog.vue'
 import { useCustomConfirmDialog } from '@/composables/useCustomConfirmDialog'
 import { useStore } from '@/stores'
 import type { Post } from '@/stores'
@@ -105,8 +104,6 @@ const delConfirmText = computed(() => {
     : `「${short}」将移到草稿回收站，保留 90 天后自动清理，是否继续？`
   return suffix
 })
-
-const isTrashDialogOpen = ref(false)
 
 function startDelPost(id: string) {
   delId.value = id
@@ -754,19 +751,6 @@ async function handleSelectPost(postId: string) {
         />
       </div>
 
-      <!-- 底部固定回收站入口 -->
-      <div class="shrink-0 border-t px-2 py-2">
-        <Button
-          variant="ghost"
-          size="sm"
-          class="w-full justify-center gap-1.5"
-          @click="isTrashDialogOpen = true"
-        >
-          <Trash2 class="size-4 shrink-0" />
-          <span class="truncate">回收站</span>
-        </Button>
-      </div>
-
       <!-- 重命名弹窗 -->
       <Dialog v-model:open="isOpenEditDialog">
         <DialogContent class="sm:max-w-[425px]">
@@ -932,7 +916,6 @@ async function handleSelectPost(postId: string) {
       </DialogFooter>
     </DialogContent>
   </Dialog>
-  <TrashDialog v-model:open="isTrashDialogOpen" />
   <OnboardingDialog v-model:onboarding-by-start="onboardingByStart" v-model:skip-onboarding="store.skipOnboarding" />
   <component :is="dialog" />
   <RencentFile v-model:opened-command-palette="store.openedCommandPalette" @search-result-opened="handleSelectPost" />

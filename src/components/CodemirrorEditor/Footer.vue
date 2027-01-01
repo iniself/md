@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { BookOpenText, Clock, Columns2, Eye, Monitor, PenLine, Pilcrow, Smartphone, TriangleAlert, Type } from 'lucide-vue-next'
+import { BookOpenText, Clock, Columns2, Eye, Monitor, PenLine, Pilcrow, Smartphone, Trash2, TriangleAlert, Type } from 'lucide-vue-next'
+import TrashDialog from '@/components/Vault/TrashDialog.vue'
 import { ctrlSign, shiftSign } from '@/config'
 import { useStore } from '@/stores'
 import { useVaultStore } from '@/stores/vault'
@@ -9,6 +10,7 @@ const vaultStore = useVaultStore()
 const { readingTime, viewMode, isMobile, previewDevice } = storeToRefs(store)
 
 const currentPost = computed(() => store.getPostById(store.currentPostId))
+const isTrashDialogOpen = ref(false)
 
 const saveIndicator = computed<{
   kind: `error` | `conflict`
@@ -94,6 +96,14 @@ const showDeviceToggle = computed(() => viewMode.value !== `edit` && !isMobile.v
             {{ currentPost?.title }}
           </span>
         </div>
+        <button
+          type="button"
+          class="hover:bg-accent hover:text-foreground ml-1 flex shrink-0 cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 transition-colors"
+          @click="isTrashDialogOpen = true"
+        >
+          <Trash2 class="size-3" />
+          <span>回收站</span>
+        </button>
         <Tooltip v-if="saveIndicator">
           <TooltipTrigger as-child>
             <button
@@ -192,4 +202,5 @@ const showDeviceToggle = computed(() => viewMode.value !== `edit` && !isMobile.v
       </div>
     </TooltipProvider>
   </footer>
+  <TrashDialog v-model:open="isTrashDialogOpen" />
 </template>
