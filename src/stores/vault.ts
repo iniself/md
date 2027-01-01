@@ -454,6 +454,57 @@ export const useVaultStore = defineStore(`vault`, () => {
   }
 
   const HTML_EXPORT_INLINE_ATTACHMENT_LIMIT = 100 * 1024 * 1024
+  const HTML_ATTACHMENT_CLICK_SCRIPT = `
+(function () {
+  var PREVIEW_MIME = /^(?:audio\\/|video\\/|image\\/|application\\/pdf$)/i;
+  document.addEventListener('click', function (event) {
+    var target = event.target;
+    var link = target && target.closest ? target.closest('a.docsplus-attachment-card[data-attachment-inline]') : null;
+    if (!link) return;
+    event.preventDefault();
+    var dataUrl = link.getAttribute('href') || '';
+    var name = link.getAttribute('download') || 'attachment';
+    if (!/^data:/i.test(dataUrl)) return;
+    var mimeMatch = dataUrl.match(/^data:([^;,]+)/i);
+    var mime = mimeMatch ? mimeMatch[1] : '';
+    if (PREVIEW_MIME.test(mime)) {
+      var win = window.open('about:blank', '_blank');
+      fetch(dataUrl).then(function (res) { return res.blob(); }).then(function (blob) {
+        var url = URL.createObjectURL(blob);
+        if (win && !win.closed) win.location.href = url;
+        else window.location.href = url;
+        setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
+      }).catch(function () {
+        if (win && !win.closed) win.close();
+        var a = document.createElement('a');
+        a.href = dataUrl;
+        a.download = name;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      });
+      return;
+    }
+    fetch(dataUrl).then(function (res) { return res.blob(); }).then(function (blob) {
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
+    }).catch(function () {
+      var a = document.createElement('a');
+      a.href = dataUrl;
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    });
+  });
+})();
+`
 
   function createExportAttachmentCard(doc: Document, name: string) {
     const card = doc.createElement(`span`)
@@ -540,16 +591,21 @@ export const useVaultStore = defineStore(`vault`, () => {
     html: string,
     options: { maxInlineBytes?: number } = {},
   ): Promise<string> {
-    if (!isDesktopVaultFsSupported() || !html.includes(`data-vault-attachment-src`)) {
+    if (!isDesktopVaultFsSupported()) {
+      return html
+    }
+    if (!html.includes(`data-vault-attachment-src`) && !html.includes(`docsplus-attachment-card`)) {
       return html
     }
     const maxInlineBytes = options.maxInlineBytes ?? HTML_EXPORT_INLINE_ATTACHMENT_LIMIT
     const doc = new DOMParser().parseFromString(html, `text/html`)
     const mediaNodes = Array.from(doc.querySelectorAll(`audio[data-vault-attachment-src], video[data-vault-attachment-src], iframe[data-vault-attachment-src]`))
-    if (mediaNodes.length === 0) {
+    const cardNodes = Array.from(doc.querySelectorAll(`.docsplus-attachment-card[data-attachment-src]`))
+    if (mediaNodes.length === 0 && cardNodes.length === 0) {
       return html
     }
     let changed = false
+    let hasClickableCard = false
     for (const el of mediaNodes) {
       const source = el.getAttribute(`data-vault-attachment-src`) || ``
       if (!source) {
@@ -583,6 +639,51 @@ export const useVaultStore = defineStore(`vault`, () => {
         el.replaceWith(createExportAttachmentCard(doc, name))
       }
       changed = true
+    }
+    for (const card of cardNodes) {
+      if (card.tagName.toLowerCase() === `a`) {
+        continue
+      }
+      const source = card.getAttribute(`data-attachment-src`) || ``
+      if (!source || /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(source)) {
+        continue
+      }
+      const cleanSource = source.replace(/^\.\//, ``)
+      if (!/^(?:assets|draft-assets)\//i.test(cleanSource)) {
+        continue
+      }
+      const cleanPath = decodeMarkdownAttachmentPath(cleanSource.split(/[?#]/)[0])
+      const name = cleanPath.split(`/`).pop() || cleanPath
+      try {
+        const file = await readLocalAssetFile(cleanSource)
+        if (!file || file.size > maxInlineBytes) {
+          continue
+        }
+        const dataUrl = await fileToDataUrl(file)
+        const link = doc.createElement(`a`)
+        link.className = card.className
+        link.setAttribute(`style`, `${card.getAttribute(`style`) || ``};color:inherit;text-decoration:none;cursor:pointer;`)
+        link.setAttribute(`href`, dataUrl)
+        link.setAttribute(`download`, name)
+        link.setAttribute(`target`, `_blank`)
+        link.setAttribute(`rel`, `noopener`)
+        link.setAttribute(`data-attachment-inline`, `1`)
+        while (card.firstChild) {
+          link.appendChild(card.firstChild)
+        }
+        card.replaceWith(link)
+        hasClickableCard = true
+        changed = true
+      }
+      catch (error) {
+        console.warn(`Failed to inline vault attachment for HTML export: ${source}`, error)
+      }
+    }
+    if (hasClickableCard && !doc.getElementById(`docsplus-attachment-open-script`)) {
+      const script = doc.createElement(`script`)
+      script.id = `docsplus-attachment-open-script`
+      script.textContent = HTML_ATTACHMENT_CLICK_SCRIPT
+      doc.body.appendChild(script)
     }
     return changed ? doc.documentElement.outerHTML : html
   }
