@@ -204,7 +204,7 @@ export const useVaultStore = defineStore(`vault`, () => {
     return handles.get(workspace.value.vaultId) ?? null
   }
 
-  function getImageMime(fileName: string): string {
+  function getAssetMime(fileName: string): string {
     const ext = fileName.split(`.`).pop()?.toLowerCase() ?? ``
     const map: Record<string, string> = {
       png: `image/png`,
@@ -215,6 +215,21 @@ export const useVaultStore = defineStore(`vault`, () => {
       svg: `image/svg+xml`,
       bmp: `image/bmp`,
       avif: `image/avif`,
+      pdf: `application/pdf`,
+      mp3: `audio/mpeg`,
+      wav: `audio/wav`,
+      ogg: `audio/ogg`,
+      m4a: `audio/mp4`,
+      aac: `audio/aac`,
+      flac: `audio/flac`,
+      mp4: `video/mp4`,
+      webm: `video/webm`,
+      mov: `video/quicktime`,
+      m4v: `video/x-m4v`,
+      ogv: `video/ogg`,
+      zip: `application/zip`,
+      json: `application/json`,
+      txt: `text/plain`,
     }
     return map[ext] ?? `application/octet-stream`
   }
@@ -373,7 +388,7 @@ export const useVaultStore = defineStore(`vault`, () => {
     const cleanPath = normalizeVaultPath(decodeMarkdownAttachmentPath(relativePath).replace(/^\.\//, ``))
     const buffer = await readVaultBinaryFile(handle, cleanPath)
     const name = cleanPath.split(`/`).pop() || `image.png`
-    return new File([buffer], name, { type: getImageMime(name) })
+    return new File([buffer], name, { type: getAssetMime(name) })
   }
 
   async function inlineVaultImagesInHtml(
@@ -438,6 +453,36 @@ export const useVaultStore = defineStore(`vault`, () => {
     return doc.documentElement.outerHTML
   }
 
+  const HTML_EXPORT_INLINE_ATTACHMENT_LIMIT = 100 * 1024 * 1024
+
+  function createExportAttachmentCard(doc: Document, name: string) {
+    const card = doc.createElement(`span`)
+    card.className = `docsplus-attachment-card`
+    card.style.cssText = `display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border:1px solid currentColor;border-radius:6px;font-size:13px;line-height:1.5;`
+    const icon = doc.createElement(`span`)
+    icon.textContent = `📎`
+    const text = doc.createElement(`span`)
+    text.textContent = name
+    card.append(icon, text)
+    return card
+  }
+
+  function replaceEmbedWithExportCard(embed: Element, doc: Document, name: string) {
+    const card = createExportAttachmentCard(doc, name)
+    let target: Element = embed
+    const figure = embed.closest(`figure`)
+    if (figure && figure.querySelectorAll(`img, video, audio, [data-attachment-embed]`).length === 1) {
+      target = figure
+    }
+    target.replaceWith(card)
+    if (target === embed) {
+      const caption = embed.nextElementSibling
+      if (caption && caption.tagName.toLowerCase() === `figcaption`) {
+        caption.remove()
+      }
+    }
+  }
+
   function replaceVaultPdfEmbedsForExport(html: string): string {
     if (!html.includes(`<iframe`) || !html.includes(`data-attachment-src`)) {
       return html
@@ -469,25 +514,73 @@ export const useVaultStore = defineStore(`vault`, () => {
       if (!/\.pdf$/i.test(name)) {
         continue
       }
-      const card = doc.createElement(`span`)
-      card.className = `docsplus-attachment-card`
-      card.style.cssText = `display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border:1px solid currentColor;border-radius:6px;font-size:13px;line-height:1.5;`
-      const icon = doc.createElement(`span`)
-      icon.textContent = `📎`
-      const text = doc.createElement(`span`)
-      text.textContent = name
-      card.append(icon, text)
-      let target: Element = embed
-      const figure = embed.closest(`figure`)
-      if (figure && figure.querySelectorAll(`img, video, audio, [data-attachment-embed]`).length === 1) {
-        target = figure
+      replaceEmbedWithExportCard(embed, doc, name)
+      changed = true
+    }
+    return changed ? doc.documentElement.outerHTML : html
+  }
+
+  async function readLocalAssetFile(relativePath: string): Promise<File | null> {
+    const cleanPath = relativePath.replace(/^\.\//, ``)
+    return cleanPath.startsWith(`draft-assets/`)
+      ? await readDraftAssetFile(cleanPath)
+      : await readVaultImageFile(cleanPath)
+  }
+
+  function fileToDataUrl(file: File): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(String(reader.result || ``))
+      reader.onerror = () => reject(reader.error || new Error(`Failed to read file`))
+      reader.readAsDataURL(file)
+    })
+  }
+
+  async function inlineVaultAttachmentsInHtml(
+    html: string,
+    options: { maxInlineBytes?: number } = {},
+  ): Promise<string> {
+    if (!isDesktopVaultFsSupported() || !html.includes(`data-vault-attachment-src`)) {
+      return html
+    }
+    const maxInlineBytes = options.maxInlineBytes ?? HTML_EXPORT_INLINE_ATTACHMENT_LIMIT
+    const doc = new DOMParser().parseFromString(html, `text/html`)
+    const mediaNodes = Array.from(doc.querySelectorAll(`audio[data-vault-attachment-src], video[data-vault-attachment-src], iframe[data-vault-attachment-src]`))
+    if (mediaNodes.length === 0) {
+      return html
+    }
+    let changed = false
+    for (const el of mediaNodes) {
+      const source = el.getAttribute(`data-vault-attachment-src`) || ``
+      if (!source) {
+        continue
       }
-      target.replaceWith(card)
-      if (target === embed) {
-        const caption = embed.nextElementSibling
-        if (caption && caption.tagName.toLowerCase() === `figcaption`) {
-          caption.remove()
+      const cleanSource = source.replace(/^\.\//, ``)
+      const cleanPath = decodeMarkdownAttachmentPath(cleanSource.split(/[?#]/)[0])
+      const name = cleanPath.split(`/`).pop() || cleanPath
+      let inlined = false
+      try {
+        const file = await readLocalAssetFile(cleanSource)
+        if (file && file.size <= maxInlineBytes) {
+          const dataUrl = await fileToDataUrl(file)
+          el.setAttribute(`src`, dataUrl)
+          el.removeAttribute(`data-vault-attachment-src`)
+          inlined = true
+          changed = true
         }
+      }
+      catch (error) {
+        console.warn(`Failed to inline vault attachment for HTML export: ${source}`, error)
+      }
+      if (inlined) {
+        continue
+      }
+      const embed = el.closest(`[data-attachment-embed][data-attachment-src]`) || el.closest(`[data-attachment-src]`)
+      if (embed) {
+        replaceEmbedWithExportCard(embed, doc, name)
+      }
+      else {
+        el.replaceWith(createExportAttachmentCard(doc, name))
       }
       changed = true
     }
@@ -521,7 +614,7 @@ export const useVaultStore = defineStore(`vault`, () => {
       return null
     }
     const name = cleanPath.split(`/`).pop() || `image.png`
-    return new File([bytes], name, { type: getImageMime(name) })
+    return new File([bytes], name, { type: getAssetMime(name) })
   }
 
   async function getAttachmentProtocolUrl(relativePath: string): Promise<string | null> {
@@ -614,13 +707,25 @@ export const useVaultStore = defineStore(`vault`, () => {
         const audio = document.createElement(`audio`)
         audio.controls = true
         audio.src = url
-        audio.style.cssText = `max-width:100%;`
-        media = audio
+        audio.setAttribute(`data-vault-attachment-src`, src)
+        audio.style.cssText = `width:300px;max-width:100%;`
+        const wrapper = document.createElement(`div`)
+        wrapper.style.cssText = `display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:8px;width:fit-content;max-width:100%;margin:0 auto;`
+        wrapper.appendChild(audio)
+        const caption = el.getAttribute(`data-attachment-caption`)?.trim() || ``
+        if (caption) {
+          const titleEl = document.createElement(`span`)
+          titleEl.textContent = caption
+          titleEl.style.cssText = `font-size:0.8em;color:#888;line-height:1.4;overflow-wrap:anywhere;`
+          wrapper.appendChild(titleEl)
+        }
+        media = wrapper
       }
       else if ([`mp4`, `webm`, `mov`, `m4v`, `ogv`].includes(ext)) {
         const video = document.createElement(`video`)
         video.controls = true
         video.src = url
+        video.setAttribute(`data-vault-attachment-src`, src)
         video.style.cssText = `max-width:100%;max-height:480px;border-radius:6px;`
         media = video
       }
@@ -629,6 +734,7 @@ export const useVaultStore = defineStore(`vault`, () => {
         wrapper.style.cssText = `width:100%;`
         const iframe = document.createElement(`iframe`)
         iframe.src = url
+        iframe.setAttribute(`data-vault-attachment-src`, src)
         iframe.style.cssText = `width:100%;height:480px;border:1px solid rgba(128,128,128,.35);border-radius:6px;`
         iframe.setAttribute(`title`, name)
         wrapper.appendChild(iframe)
@@ -2822,6 +2928,7 @@ export const useVaultStore = defineStore(`vault`, () => {
     readVaultImageFile,
     readDraftAssetFile,
     inlineVaultImagesInHtml,
+    inlineVaultAttachmentsInHtml,
     replaceVaultPdfEmbedsForExport,
     getVaultImageDisplayUrl,
     decorateVaultImages,

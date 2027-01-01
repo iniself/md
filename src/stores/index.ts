@@ -1229,7 +1229,10 @@ export const useStore = defineStore(`store`, () => {
       const htmlWithImages = typeof fullHtml === `string`
         ? await (await import(`@/stores/vault`)).useVaultStore().inlineVaultImagesInHtml(fullHtml)
         : fullHtml
-      downloadFile(htmlWithImages as string, `${sanitizeTitle(title)}.html`, `text/html`)
+      const htmlWithAttachments = typeof htmlWithImages === `string`
+        ? await (await import(`@/stores/vault`)).useVaultStore().inlineVaultAttachmentsInHtml(htmlWithImages)
+        : htmlWithImages
+      downloadFile(htmlWithAttachments as string, `${sanitizeTitle(title)}.html`, `text/html`)
     }
     catch (err) {
       toast.error(`导出 HTML 失败`)

@@ -254,6 +254,7 @@ function extractImageInfo(input: string): {
 
 const LOCAL_ATTACHMENT_HREF_RE = /^(?:\.\/)?(?:assets|draft-assets)\/[^\s)]+$/i
 const IMAGE_ATTACHMENT_EXTS = new Set([`png`, `jpg`, `jpeg`, `gif`, `webp`, `svg`, `bmp`, `avif`])
+const AUDIO_ATTACHMENT_EXTS = new Set([`mp3`, `wav`, `ogg`, `m4a`, `aac`, `flac`])
 const MEDIA_ATTACHMENT_EXTS = new Set([`mp3`, `wav`, `ogg`, `m4a`, `aac`, `flac`, `mp4`, `webm`, `mov`, `m4v`, `ogv`, `pdf`])
 
 function isLocalAttachmentHref(href: string) {
@@ -403,8 +404,9 @@ export function initRenderer(opts: IOpts): RendererAPI {
     paragraph({ tokens }: Tokens.Paragraph): string {
       const text = this.parser.parseInline(tokens)
       const isFigureImage = text.includes(`<figure`) && text.includes(`<img`)
+      const hasAttachmentEmbed = text.includes(`class="docsplus-attachment-embed"`)
       const isEmpty = text.trim() === ``
-      if (isFigureImage || isEmpty) {
+      if (isFigureImage || hasAttachmentEmbed || isEmpty) {
         return text
       }
       return styledContent(`p`, wrapTopLevelText(text))
@@ -587,10 +589,18 @@ export function initRenderer(opts: IOpts): RendererAPI {
       if (isLocalAttachmentHref(href) && !IMAGE_ATTACHMENT_EXTS.has(getAttachmentExt(href))) {
         const name = getAttachmentName(href)
         const label = text || name
-        const embedHtml = `<div class="docsplus-attachment-embed" data-attachment-src="${escapeHtmlAttr(href)}" data-attachment-embed="1"><span class="docsplus-attachment-label">${escapeHtmlAttr(label)}</span></div>`
-        if (MEDIA_ATTACHMENT_EXTS.has(getAttachmentExt(href))) {
+        const ext = getAttachmentExt(href)
+        const caption = transform(opts.legend!, text, title)
+        const captionAttr = AUDIO_ATTACHMENT_EXTS.has(ext) && caption
+          ? ` data-attachment-caption="${escapeHtmlAttr(caption)}"`
+          : ``
+        const embedHtml = `<div class="docsplus-attachment-embed" data-attachment-src="${escapeHtmlAttr(href)}" data-attachment-embed="1"${captionAttr}><span class="docsplus-attachment-label">${escapeHtmlAttr(label)}</span></div>`
+        if (AUDIO_ATTACHMENT_EXTS.has(ext)) {
+          return embedHtml
+        }
+        if (MEDIA_ATTACHMENT_EXTS.has(ext)) {
           const figureAllStyles = styles(`figure`, `; margin: 0 auto`)
-          const subText = styledContent(`figcaption`, transform(opts.legend!, text, title))
+          const subText = styledContent(`figcaption`, caption)
           return `<figure ${figureAllStyles}>${embedHtml}${subText}</figure>`
         }
         return embedHtml
