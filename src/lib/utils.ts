@@ -31,10 +31,17 @@ type PdfRuntime =
     type: `paged`
     code: string
   }
+  | {
+    type: `native`
+  }
 
 const pdfRuntimeMap = new Map<PdfLib, Promise<PdfRuntime>>()
 
 async function loadPdfRuntime(pdfLib: PdfLib): Promise<PdfRuntime> {
+  if (pdfLib === `native`) {
+    return { type: `native` }
+  }
+
   if (pdfLib === `vivliostyle`) {
     const { printHTML } = await import(`@vivliostyle/print`)
     return { type: `vivliostyle`, print: printHTML }

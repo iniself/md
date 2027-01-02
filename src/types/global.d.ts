@@ -49,7 +49,7 @@ interface FileSystemDirectoryHandle {
   [Symbol.asyncIterator]: () => AsyncIterableIterator<FileSystemHandle>
 }
 
-type PdfLib = `paged` | `vivliostyle`
+type PdfLib = `paged` | `vivliostyle` | `native`
 
 interface mermaidOptions {
   themeMode?: `dark` | `light`

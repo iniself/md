@@ -197,7 +197,7 @@ export function createPDFBody(options: PDFOptions, safeTitle: string, htmlStr: s
   </div>
 `)}`
   }
-  else if (pdfLib === `paged`) {
+  else if (pdfLib === `paged` || pdfLib === `native`) {
     bodyDoc = `<!DOCTYPE html>${createTag(`html`, `
 <html>
 <head>
@@ -314,24 +314,21 @@ export function createPDFScript(pdfLib: PdfLib, options: {
 }) {
   if (options.isTauri && pdfLib === `paged`) {
     return createTag(`script`, `
+function closePrintWindow() {
+  try {
+    if (window.__TAURI__ && window.__TAURI__.core) {
+      window.__TAURI__.core.invoke("close_print_window").catch(function () { window.close() })
+    } else {
+      window.close()
+    }
+  } catch (e) {}
+}
 document.addEventListener("DOMContentLoaded", async () => {
   const previewer = new PagedModule.Previewer()
   await previewer.preview()
-  window.onafterprint = () => window.close()
+  window.onafterprint = closePrintWindow
   window.print()
-  setTimeout(() => {
-    try { window.close() } catch (e) {}
-  }, 50)
 })
-`)
-  }
-  else if (options.isTauri && pdfLib === `vivliostyle`) {
-    return createTag(`script`, `
-window.onafterprint = () => window.close()
-window.print()
-setTimeout(() => {
-  try { window.close() } catch (e) {}
-}, 50)
 `)
   }
 

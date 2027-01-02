@@ -497,7 +497,11 @@ export function extractAllCSSVariables(cssText: string) {
 declare global {
   interface Window {
     electronAPI?: {
-      printHtmlToPdf: (title: string, electronPDF: string) => Promise<any>
+      printHtmlToPdf: (
+        title: string,
+        electronPDF: string,
+        options?: { waitForImages?: boolean, waitForPaged?: boolean },
+      ) => Promise<any>
       printCurrentWindowToPDF: (title: string) => Promise<any>
     }
   }
@@ -528,6 +532,25 @@ export async function exportPDF(content: string) {
   }
 
   const electronAPI = window.electronAPI
+
+  if (pdfRuntime.type === `native`) {
+    const bodyDoc = createPDFBody(options, safeTitle, htmlStr, chatVarCss, printMargin, pdfLib)
+    const htmlDoc = bodyDoc + tailDoc
+    if (store.isElectron && electronAPI) {
+      await electronAPI.printHtmlToPdf(store.posts[store.currentPostIndex].title, htmlDoc, {
+        waitForPaged: false,
+      })
+      return
+    }
+    const printWindow = window.open(``, `_blank`)
+    if (!printWindow) {
+      console.error(`无法打开打印窗口`)
+      return
+    }
+    printWindow.document.write(`${htmlDoc}<script>window.addEventListener('load', () => setTimeout(() => window.print(), 200))</script>`)
+    printWindow.document.close()
+    return
+  }
 
   if (pdfRuntime.type === `vivliostyle`) {
     const bodyDoc = createPDFBody(options, safeTitle, htmlStr, chatVarCss, printMargin, pdfLib)
@@ -665,6 +688,20 @@ export async function exportPDFByTauri(content: string) {
     bottomLeft: store.bottomLeft,
     bottomRight: store.bottomRight,
     isPageBreak: store.isPageBreak,
+  }
+
+  if (pdfRuntime.type === `native`) {
+    const bodyDoc = createPDFBody(options, safeTitle, htmlStr, chatVarCss, printMargin, pdfLib)
+    const htmlDoc = bodyDoc + tailDoc
+    try {
+      await (window as any).__TAURI__.core.invoke(`print_html`, {
+        html: htmlDoc,
+      })
+    }
+    catch (err) {
+      console.error(err)
+    }
+    return
   }
 
   if (pdfRuntime.type === `vivliostyle`) {

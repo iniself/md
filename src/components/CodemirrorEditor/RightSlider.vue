@@ -39,6 +39,9 @@ watch(isOpen, () => {
 const pickColorsContainer = useTemplateRef<HTMLElement | undefined>(`pickColorsContainer`)
 const format = ref<Format>(`rgb`)
 const formatOptions = ref<Format[]>([`rgb`, `hex`, `hsl`, `hsv`])
+const pdfLibOptions = computed<PdfLib[]>(() =>
+  store.isElectron ? [`paged`, `vivliostyle`, `native`] : [`paged`, `vivliostyle`],
+)
 </script>
 
 <template>
@@ -428,16 +431,17 @@ const formatOptions = ref<Format[]>([`rgb`, `hex`, `hsl`, `hsv`])
                   PDF引擎：
                 </div>
                 <p>建议 paged，除非导出 PDF 有明显问题</p>
+                <p>原生为 Electron 浏览器原生排版。</p>
               </div>
             </PopoverContent>
           </Popover>
         </div>
         <div class="grid grid-cols-5 justify-items-center gap-2">
           <Button
-            v-for="value in ['paged', 'vivliostyle']" :key="value" variant="outline" class="w-full"
+            v-for="value in pdfLibOptions" :key="value" variant="outline" class="w-full"
             :class="{ 'border-black dark:border-white border-2': store.pdfLib === value }" @click="store.pdfLibChanged(value)"
           >
-            {{ value === 'vivliostyle' ? 'vivlio' : value }}
+            {{ value === 'vivliostyle' ? 'vivlio' : value === 'native' ? '原生' : value }}
           </Button>
         </div>
       </div>
