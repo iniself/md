@@ -665,6 +665,64 @@ export async function exportPDF(content: string) {
   }
 }
 
+function renderPagedHtmlInOffscreenIframe(htmlDoc: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const iframe = document.createElement(`iframe`)
+    iframe.style.cssText = `position:fixed;left:-10000px;top:0;width:794px;height:1123px;border:0;opacity:0;pointer-events:none;`
+    let settled = false
+    let timer: ReturnType<typeof setTimeout> | null = null
+    let onMessage: (event: MessageEvent) => void = () => {}
+    const cleanup = () => {
+      window.removeEventListener(`message`, onMessage)
+      iframe.remove()
+    }
+    const finish = (error: Error | null, html?: string) => {
+      if (settled) {
+        return
+      }
+      settled = true
+      if (timer) {
+        clearTimeout(timer)
+      }
+      cleanup()
+      if (error) {
+        reject(error)
+      }
+      else {
+        resolve(html || ``)
+      }
+    }
+    onMessage = (event: MessageEvent) => {
+      if (event.source !== iframe.contentWindow || !event.data || typeof event.data !== `object`) {
+        return
+      }
+      if (event.data.type === `PAGED_ERROR`) {
+        finish(new Error(event.data.message || `Paged.js 渲染失败`))
+        return
+      }
+      if (event.data.type !== `PAGED_READY`) {
+        return
+      }
+      try {
+        const doc = iframe.contentDocument
+        if (!doc) {
+          finish(new Error(`无法读取 Paged.js 渲染结果`))
+          return
+        }
+        const html = doc.documentElement.outerHTML.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ``)
+        finish(null, html)
+      }
+      catch (error) {
+        finish(error instanceof Error ? error : new Error(`读取 Paged.js 渲染结果失败`))
+      }
+    }
+    timer = setTimeout(() => finish(new Error(`Paged.js 渲染超时`)), 30000)
+    window.addEventListener(`message`, onMessage)
+    iframe.srcdoc = htmlDoc
+    document.body.appendChild(iframe)
+  })
+}
+
 export async function exportPDFByTauri(content: string) {
   const store = useStore()
 
@@ -754,13 +812,15 @@ export async function exportPDFByTauri(content: string) {
     const htmlDoc = bodyDoc + scriptDoc + tailDoc
 
     try {
+      const printHtml = await renderPagedHtmlInOffscreenIframe(htmlDoc)
       await (window as any).__TAURI__.core.invoke(`export_pdf`, {
         title: exportTitle,
-        html: htmlDoc,
+        html: printHtml,
       })
     }
     catch (err) {
       console.error(err)
+      throw err
     }
   }
 }

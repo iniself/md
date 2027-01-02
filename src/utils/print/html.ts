@@ -314,31 +314,18 @@ export function createPDFScript(pdfLib: PdfLib, options: {
 }) {
   if (options.isTauri && pdfLib === `paged`) {
     return createTag(`script`, `
-function closePrintWindow() {
-  try {
-    if (window.__TAURI__ && window.__TAURI__.core) {
-      window.__TAURI__.core.invoke("close_print_window").catch(function () { window.close() })
-    } else {
-      window.close()
-    }
-  } catch (e) {}
-}
-function invokeTauriPrint() {
-  try {
-    if (window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke) {
-      window.__TAURI__.core.invoke("print_pdf_window").catch(function () { window.print() })
-    } else {
-      window.print()
-    }
-  } catch (e) {
-    try { window.print() } catch (_) {}
-  }
-}
 document.addEventListener("DOMContentLoaded", async () => {
-  const previewer = new PagedModule.Previewer()
-  await previewer.preview()
-  window.onafterprint = closePrintWindow
-  invokeTauriPrint()
+  try {
+    const previewer = new PagedModule.Previewer()
+    await previewer.preview()
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage({ type: "PAGED_READY" }, "*")
+    }
+  } catch (error) {
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage({ type: "PAGED_ERROR", message: String(error) }, "*")
+    }
+  }
 })
 `)
   }
