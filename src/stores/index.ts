@@ -71,6 +71,8 @@ export interface Post {
   isFolder?: boolean
   vaultId?: string | null
   filePath?: string | null
+  // Whether content has been loaded from disk (vault posts are lazy-loaded).
+  contentLoaded?: boolean
 }
 
 export interface WorkspaceSnapshot {
@@ -336,18 +338,35 @@ export const useStore = defineStore(`store`, () => {
     return result
   }
 
+  function isVaultNamespace(namespace: string) {
+    return namespace.startsWith(`vault__`)
+  }
+
+  function stripVaultPostContent(post: Post): Post {
+    return {
+      ...post,
+      content: ``,
+      history: [],
+      contentLoaded: false,
+    }
+  }
+
   function readNamespaceSnapshot(namespace: string): WorkspaceSnapshot {
     const storedPosts = parseStoredJson<any[]>(localStorage.getItem(workspaceKey(namespace, `posts`)), [])
     const recents = parseStoredJson<RecentItem[]>(localStorage.getItem(workspaceKey(namespace, `recent_posts`)), [])
+    const revivedPosts = Array.isArray(storedPosts) ? storedPosts.map(revivePost) : []
     return {
-      posts: Array.isArray(storedPosts) ? storedPosts.map(revivePost) : [],
+      posts: isVaultNamespace(namespace) ? revivedPosts.map(stripVaultPostContent) : revivedPosts,
       currentPostId: parseStoredId(localStorage.getItem(workspaceKey(namespace, `current_post_id`))),
       recentPosts: Array.isArray(recents) ? recents : [],
     }
   }
 
   function writeNamespaceSnapshot(namespace: string, snapshot: WorkspaceSnapshot) {
-    localStorage.setItem(workspaceKey(namespace, `posts`), JSON.stringify(snapshot.posts))
+    const postsToStore = isVaultNamespace(namespace)
+      ? snapshot.posts.map(stripVaultPostContent)
+      : snapshot.posts
+    localStorage.setItem(workspaceKey(namespace, `posts`), JSON.stringify(postsToStore))
     localStorage.setItem(workspaceKey(namespace, `current_post_id`), snapshot.currentPostId)
     localStorage.setItem(workspaceKey(namespace, `recent_posts`), JSON.stringify(snapshot.recentPosts))
   }

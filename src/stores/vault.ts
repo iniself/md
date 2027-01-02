@@ -1689,7 +1689,7 @@ export const useVaultStore = defineStore(`vault`, () => {
     const result: Post[] = []
     const now = Date.now()
 
-    // Keep baselines in sync with the disk content we just read.
+    // Reset baselines because vault contents are lazily loaded on demand.
     for (const key of [...diskBaselines.keys()]) {
       if (key.startsWith(`${vaultId}:`)) {
         diskBaselines.delete(key)
@@ -1714,7 +1714,7 @@ export const useVaultStore = defineStore(`vault`, () => {
             title,
             content: ``,
             path,
-            history: existing?.history ?? [],
+            history: [],
             createDatetime: existing?.createDatetime ?? new Date(now),
             updateDatetime: existing?.updateDatetime ?? new Date(now),
             parentId,
@@ -1722,34 +1722,25 @@ export const useVaultStore = defineStore(`vault`, () => {
             vaultId,
             filePath: node.path,
             collapsed: existing?.collapsed ?? false,
+            contentLoaded: false,
           }
           result.push(post)
           await walk(node.children ?? [], post.id)
         }
         else {
-          let content = ``
-          try {
-            content = await readVaultFile(handle, node.path)
-          }
-          catch (error) {
-            console.error(`Failed to read vault file: ${node.path}`, error)
-            continue
-          }
-          diskBaselines.set(`${vaultId}:${node.path}`, content)
           result.push({
             id: existing?.id ?? uuid(),
             title,
-            content,
+            content: ``,
             path,
-            history: existing?.history?.length
-              ? existing.history
-              : [{ datetime: new Date(now).toLocaleString(`zh-CN`), content }],
+            history: [],
             createDatetime: existing?.createDatetime ?? new Date(now),
             updateDatetime: existing?.updateDatetime ?? new Date(now),
             parentId,
             isFolder: false,
             vaultId,
             filePath: node.path,
+            contentLoaded: false,
           })
         }
       }
@@ -1757,6 +1748,56 @@ export const useVaultStore = defineStore(`vault`, () => {
 
     await walk(tree, null)
     return result
+  }
+
+  async function loadVaultPostContent(post: Post): Promise<boolean> {
+    if (workspace.value.kind !== `vault` || post.isFolder || !post.filePath) {
+      return false
+    }
+    if (post.contentLoaded) {
+      return true
+    }
+    const handle = getCurrentVaultHandle()
+    if (!handle) {
+      return false
+    }
+    try {
+      const content = await readVaultFile(handle, post.filePath)
+      post.content = content
+      post.contentLoaded = true
+      post.history = [{ datetime: new Date().toLocaleString(`zh-CN`), content }]
+      diskBaselines.set(`${workspace.value.vaultId}:${post.filePath}`, content)
+      return true
+    }
+    catch (error: any) {
+      if (error?.name === `NotFoundError`) {
+        toast.error(`文件不存在或已被移动`)
+      }
+      else {
+        console.error(`Failed to read vault file: ${post.filePath}`, error)
+      }
+      return false
+    }
+  }
+
+  async function ensureVaultPostLoaded(postOrId: string | Post): Promise<boolean> {
+    const store = useStore()
+    const post = typeof postOrId === `string` ? store.getPostById(postOrId) : postOrId
+    if (!post || post.isFolder) {
+      return false
+    }
+    if (post.contentLoaded) {
+      return true
+    }
+    const ok = await loadVaultPostContent(post)
+    if (ok && store.currentPostId === post.id) {
+      store.syncFileToPost(post.id, post.content)
+    }
+    return ok
+  }
+
+  async function ensureCurrentVaultPostLoaded(): Promise<boolean> {
+    return await ensureVaultPostLoaded(useStore().currentPostId)
   }
 
   async function checkHandleStatus(record: { handle: FileSystemDirectoryHandle }): Promise<VaultStatus> {
@@ -1868,6 +1909,7 @@ export const useVaultStore = defineStore(`vault`, () => {
         ? nextPosts.find(post => !post.isFolder && post.filePath === options.selectPath)
         : undefined
       store.replaceWorkspacePosts(nextPosts, selectedPost?.id ?? snapshot.currentPostId)
+      await ensureCurrentVaultPostLoaded()
       updateVaultStatus(id, `ready`)
       pendingVaultId.value = null
       gateError.value = ``
@@ -2367,6 +2409,7 @@ export const useVaultStore = defineStore(`vault`, () => {
         }
       }
       store.replaceWorkspacePosts(nextPosts, resolvedPreferredId)
+      await ensureCurrentVaultPostLoaded()
       pruneSaveStates(new Set(nextPosts.map(post => post.id)))
       return true
     }
@@ -2595,6 +2638,18 @@ export const useVaultStore = defineStore(`vault`, () => {
     return normalizeVaultPath(decodeMarkdownAttachmentPath(relativePath).replace(/^\.\//, ``))
   }
 
+  async function getVaultPostContentForScan(handle: FileSystemDirectoryHandle, post: Post): Promise<string> {
+    if (!post.filePath) {
+      return ``
+    }
+    try {
+      return await readVaultFile(handle, post.filePath)
+    }
+    catch {
+      return ``
+    }
+  }
+
   function escapeRegExpText(value: string) {
     return value.replace(/[.*+?^${}()|[\]\\]/g, `\\$&`)
   }
@@ -2657,29 +2712,55 @@ export const useVaultStore = defineStore(`vault`, () => {
     return { content: next, removed }
   }
 
-  function countAttachmentReferences(relativePath: string): { current: number, other: number } {
+  function countContentMatches(content: string, variants: string[]) {
+    let count = 0
+    for (const variant of variants) {
+      let index = 0
+      while (true) {
+        const found = content.indexOf(variant, index)
+        if (found === -1) {
+          break
+        }
+        count++
+        index = found + variant.length
+      }
+    }
+    return count
+  }
+
+  async function countAttachmentReferences(relativePath: string): Promise<{ current: number, other: number }> {
     const source = normalizeAttachmentSource(relativePath)
     const variants = getAttachmentPathVariants(source)
     const store = useStore()
     let current = 0
     let other = 0
-    for (const post of store.posts) {
-      if (post.isFolder) {
-        continue
-      }
-      const content = post.content || ``
-      let count = 0
-      for (const variant of variants) {
-        let index = 0
-        while (true) {
-          const found = content.indexOf(variant, index)
-          if (found === -1) {
-            break
-          }
-          count++
-          index = found + variant.length
+    if (workspace.value.kind === `drafts`) {
+      for (const post of store.posts) {
+        if (post.isFolder) {
+          continue
+        }
+        const count = countContentMatches(post.content || ``, variants)
+        if (post.id === store.currentPostId) {
+          current += count
+        }
+        else {
+          other += count
         }
       }
+      return { current, other }
+    }
+    const handle = getCurrentVaultHandle()
+    if (!handle) {
+      return { current: 0, other: 0 }
+    }
+    for (const post of store.posts) {
+      if (post.isFolder || !post.filePath) {
+        continue
+      }
+      const content = post.id === store.currentPostId && post.contentLoaded
+        ? post.content || ``
+        : await getVaultPostContentForScan(handle, post)
+      const count = countContentMatches(content, variants)
       if (post.id === store.currentPostId) {
         current += count
       }
@@ -2690,25 +2771,84 @@ export const useVaultStore = defineStore(`vault`, () => {
     return { current, other }
   }
 
+  async function readVaultPostContentsForSearch(): Promise<Record<string, string>> {
+    if (workspace.value.kind !== `vault`) {
+      return {}
+    }
+    const handle = getCurrentVaultHandle()
+    if (!handle) {
+      return {}
+    }
+    const store = useStore()
+    const contents: Record<string, string> = {}
+    for (const post of store.posts) {
+      if (post.isFolder || !post.filePath) {
+        continue
+      }
+      if (post.id === store.currentPostId && post.contentLoaded) {
+        contents[post.id] = post.content || ``
+        continue
+      }
+      try {
+        contents[post.id] = await readVaultFile(handle, post.filePath)
+      }
+      catch {
+        contents[post.id] = ``
+      }
+    }
+    return contents
+  }
+
+  async function writeVaultPostContentFromSearch(post: Post, content: string): Promise<boolean> {
+    if (workspace.value.kind !== `vault`) {
+      return false
+    }
+    const ok = await writePostContent(post, content)
+    if (!ok) {
+      return false
+    }
+    const store = useStore()
+    if (post.id === store.currentPostId) {
+      post.content = content
+      post.contentLoaded = true
+      store.syncFileToPost(post.id, content)
+    }
+    else if (post.contentLoaded) {
+      post.content = content
+      store.updatePostContent(post.id, content)
+    }
+    return true
+  }
+
   async function updateVaultReferencesForRename(
+    handle: FileSystemDirectoryHandle,
     oldPath: string,
     newPath: string,
   ) {
+    if (workspace.value.kind !== `vault`) {
+      return 0
+    }
+    const vaultId = workspace.value.vaultId
     const store = useStore()
     let changed = 0
     for (const post of store.posts) {
       if (post.isFolder || !post.filePath) {
         continue
       }
-      const next = replaceAttachmentPathInMarkdown(post.content || ``, oldPath, newPath)
-      if (next === post.content) {
+      const content = post.id === store.currentPostId && post.contentLoaded
+        ? post.content || ``
+        : await getVaultPostContentForScan(handle, post)
+      const next = replaceAttachmentPathInMarkdown(content, oldPath, newPath)
+      if (next === content) {
         continue
       }
-      post.content = next
-      store.updatePostContent(post.id, next)
-      if (await writePostContent(post, next)) {
-        changed++
+      await writeVaultFile(handle, post.filePath, next)
+      diskBaselines.set(`${vaultId}:${post.filePath}`, next)
+      if (post.contentLoaded) {
+        post.content = next
+        store.updatePostContent(post.id, next)
       }
+      changed++
     }
     return changed
   }
@@ -2880,7 +3020,7 @@ export const useVaultStore = defineStore(`vault`, () => {
     try {
       await flushBeforeSwitch()
       await moveVaultPath(handle, source, newPath, `file`)
-      const changed = await updateVaultReferencesForRename(source, newPath)
+      const changed = await updateVaultReferencesForRename(handle, source, newPath)
       const currentPath = useStore().getPostById(useStore().currentPostId)?.filePath ?? null
       await refreshVault({ selectPath: currentPath })
       toast.success(changed > 0 ? `已重命名并更新 ${changed} 篇文档引用` : `已重命名`)
@@ -3621,16 +3761,25 @@ export const useVaultStore = defineStore(`vault`, () => {
       const deletedPosts = store.posts.filter(post => deletedIds.has(post.id) && !post.isFolder)
       const deletedRefs = new Set<string>()
       for (const post of deletedPosts) {
-        for (const ref of extractVaultAssetRefs(post.content || ``)) {
+        if (!post.filePath) {
+          continue
+        }
+        const content = post.id === store.currentPostId && post.contentLoaded
+          ? post.content || ``
+          : await getVaultPostContentForScan(handle, post)
+        for (const ref of extractVaultAssetRefs(content)) {
           deletedRefs.add(ref)
         }
       }
       const remainingRefs = new Set<string>()
       for (const post of store.posts) {
-        if (post.isFolder || deletedIds.has(post.id)) {
+        if (post.isFolder || deletedIds.has(post.id) || !post.filePath) {
           continue
         }
-        for (const ref of extractVaultAssetRefs(post.content || ``)) {
+        const content = post.id === store.currentPostId && post.contentLoaded
+          ? post.content || ``
+          : await getVaultPostContentForScan(handle, post)
+        for (const ref of extractVaultAssetRefs(content)) {
           remainingRefs.add(ref)
         }
       }
@@ -3774,6 +3923,9 @@ export const useVaultStore = defineStore(`vault`, () => {
     if (!handle) {
       markPostSaveError(post.id, `仓库不可用`)
       return false
+    }
+    if (!post.contentLoaded) {
+      await ensureVaultPostLoaded(post)
     }
     markPostSaving(post.id)
     try {
@@ -3980,6 +4132,9 @@ export const useVaultStore = defineStore(`vault`, () => {
       toast.error(`缺少文件名`)
       return false
     }
+    if (!post.contentLoaded) {
+      await ensureVaultPostLoaded(post)
+    }
     isBusy.value = true
     try {
       await flushBeforeSwitch()
@@ -4042,6 +4197,10 @@ export const useVaultStore = defineStore(`vault`, () => {
     }
     const handle = getCurrentVaultHandle()
     if (!handle) {
+      return
+    }
+    if (!post.contentLoaded) {
+      await ensureVaultPostLoaded(post)
       return
     }
     const key = `${workspace.value.vaultId}:${post.filePath}`
@@ -4276,6 +4435,7 @@ export const useVaultStore = defineStore(`vault`, () => {
     markPostSaveError,
     clearPostSaveState,
     hasUnsavedChanges,
+    ensureVaultPostLoaded,
     saveVaultImage,
     saveVaultAttachment,
     openAttachment,
@@ -4289,6 +4449,8 @@ export const useVaultStore = defineStore(`vault`, () => {
     renameVaultAttachment,
     deleteVaultAttachment,
     countAttachmentReferences,
+    readVaultPostContentsForSearch,
+    writeVaultPostContentFromSearch,
     listTrashEntries,
     restoreTrashEntry,
     permanentlyDeleteTrashEntry,

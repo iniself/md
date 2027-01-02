@@ -241,7 +241,7 @@ async function confirmRenameAttachment() {
 
 async function requestDeleteAttachment(src: string) {
   attachmentMenu.value = null
-  const stats = vaultStore.countAttachmentReferences(src)
+  const stats = await vaultStore.countAttachmentReferences(src)
   const currentPart = stats.current > 0
     ? `移除当前文档 ${stats.current} 处引用`
     : `移除当前文档中的引用`

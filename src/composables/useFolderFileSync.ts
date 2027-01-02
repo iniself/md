@@ -56,10 +56,17 @@ export function useFolderFileSync() {
         id: post?.id ?? ``,
         isFolder: !!post?.isFolder,
         content: post?.content ?? ``,
+        contentLoaded: post?.contentLoaded,
       }
     },
     (val, oldVal) => {
       if (!vaultStore.isVaultWorkspace || val.isFolder || !val.id) {
+        return
+      }
+      if (val.contentLoaded !== true) {
+        return
+      }
+      if (oldVal && oldVal.id === val.id && oldVal.contentLoaded === false && val.contentLoaded === true) {
         return
       }
       if (oldVal && val.id === oldVal.id && val.content !== oldVal.content) {

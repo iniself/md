@@ -235,6 +235,76 @@ function getContentSnippet(content: string, query: string): string {
   return snippet
 }
 
+const vaultSearchContents = ref<Record<string, string>>({})
+const vaultSearchLoading = ref(false)
+const vaultSearchLoaded = ref(false)
+let vaultSearchLoadToken = 0
+
+function getSearchContent(post: Post) {
+  return vaultStore.isVaultWorkspace
+    ? (vaultSearchContents.value[post.id] ?? ``)
+    : (post.content || ``)
+}
+
+async function ensureVaultSearchContents() {
+  if (!vaultStore.isVaultWorkspace || vaultSearchLoaded.value || vaultSearchLoading.value) {
+    return
+  }
+  const token = ++vaultSearchLoadToken
+  vaultSearchLoading.value = true
+  try {
+    const contents = await vaultStore.readVaultPostContentsForSearch()
+    if (token === vaultSearchLoadToken) {
+      vaultSearchContents.value = contents
+      vaultSearchLoaded.value = true
+    }
+  }
+  finally {
+    if (token === vaultSearchLoadToken) {
+      vaultSearchLoading.value = false
+    }
+  }
+}
+
+function resetVaultSearchContents() {
+  vaultSearchLoadToken++
+  vaultSearchContents.value = {}
+  vaultSearchLoaded.value = false
+  vaultSearchLoading.value = false
+}
+
+watch([isSearching, searchQuery], ([open, query]) => {
+  if (!open) {
+    resetVaultSearchContents()
+    return
+  }
+  if (vaultStore.isVaultWorkspace && query.trim()) {
+    void ensureVaultSearchContents()
+  }
+})
+
+watch(() => vaultStore.workspace, () => {
+  resetVaultSearchContents()
+})
+
+async function applyPostContentChange(post: Post, newContent: string) {
+  if (vaultStore.isVaultWorkspace) {
+    const ok = await vaultStore.writeVaultPostContentFromSearch(post, newContent)
+    if (ok) {
+      vaultSearchContents.value = {
+        ...vaultSearchContents.value,
+        [post.id]: newContent,
+      }
+    }
+    return
+  }
+  store.updatePostContent(post.id, newContent)
+  if (store.currentPostId === post.id && store.editor) {
+    const ed = toRaw(store.editor)
+    ed.setValue(newContent)
+  }
+}
+
 const searchResults = computed(() => {
   const q = searchQuery.value.trim()
   if (!q)
@@ -243,9 +313,17 @@ const searchResults = computed(() => {
   if (!regex)
     return []
   return store.posts
-    .filter(post => !post.isFolder && (regex.test(post.title) || regex.test(post.content)))
+    .filter((post) => {
+      if (post.isFolder) {
+        return false
+      }
+      const content = getSearchContent(post)
+      regex.lastIndex = 0
+      return regex.test(post.title) || regex.test(content)
+    })
     .map((post) => {
-      const snippet = getContentSnippet(post.content, searchQuery.value.trim())
+      const content = getSearchContent(post)
+      const snippet = getContentSnippet(content, searchQuery.value.trim())
       return {
         ...post,
         titleParts: highlightParts(post.title, searchQuery.value.trim()),
@@ -270,7 +348,8 @@ const totalMatches = computed(() => {
   store.posts.filter(post => !post.isFolder).forEach((post) => {
     const titleMatches = (post.title.match(regex) || []).length
     regex.lastIndex = 0
-    const contentMatches = (post.content.match(regex) || []).length
+    const content = getSearchContent(post)
+    const contentMatches = (content.match(regex) || []).length
     regex.lastIndex = 0
     count += titleMatches + contentMatches
   })
@@ -299,18 +378,12 @@ async function replaceFirst() {
       toast.success(`已替换 1 处`)
       return
     }
+    const content = getSearchContent(post)
     regex.lastIndex = 0
-    if (regex.test(post.content)) {
+    if (regex.test(content)) {
       regex.lastIndex = 0
-      const newContent = replaceInText(post.content, q, replaceQuery.value)
-      store.updatePostContent(post.id, newContent)
-      if (post.vaultId) {
-        await vaultStore.writePostContent(post, newContent)
-      }
-      if (store.currentPostId === post.id && store.editor) {
-        const ed = toRaw(store.editor)
-        ed.setValue(newContent)
-      }
+      const newContent = replaceInText(content, q, replaceQuery.value)
+      await applyPostContentChange(post, newContent)
       toast.success(`已替换 1 处`)
       return
     }
@@ -328,8 +401,9 @@ async function replaceAll() {
   for (const post of store.posts.filter(item => !item.isFolder)) {
     regex.lastIndex = 0
     const titleMatches = (post.title.match(regex) || []).length
+    const content = getSearchContent(post)
     regex.lastIndex = 0
-    const contentMatches = (post.content.match(regex) || []).length
+    const contentMatches = (content.match(regex) || []).length
     if (titleMatches > 0) {
       regex.lastIndex = 0
       await vaultStore.renameNode(post.id, replaceInText(post.title, q, replaceQuery.value))
@@ -337,15 +411,8 @@ async function replaceAll() {
     }
     if (contentMatches > 0) {
       regex.lastIndex = 0
-      const newContent = replaceInText(post.content, q, replaceQuery.value)
-      store.updatePostContent(post.id, newContent)
-      if (post.vaultId) {
-        await vaultStore.writePostContent(post, newContent)
-      }
-      if (store.currentPostId === post.id && store.editor) {
-        const ed = toRaw(store.editor)
-        ed.setValue(newContent)
-      }
+      const newContent = replaceInText(content, q, replaceQuery.value)
+      await applyPostContentChange(post, newContent)
       count += contentMatches
     }
   }
@@ -464,6 +531,12 @@ async function handleSelectPost(postId: string) {
     return
   }
   openedFromGlobalSearch.value = false
+  if (vaultStore.isVaultWorkspace) {
+    const loaded = await vaultStore.ensureVaultPostLoaded(postId)
+    if (!loaded) {
+      return
+    }
+  }
   store.currentPostId = postId
   await nextTick()
   await vaultStore.checkCurrentExternalChange()
