@@ -39,7 +39,7 @@ watch(isOpen, () => {
 const pickColorsContainer = useTemplateRef<HTMLElement | undefined>(`pickColorsContainer`)
 const format = ref<Format>(`rgb`)
 const formatOptions = ref<Format[]>([`rgb`, `hex`, `hsl`, `hsv`])
-const pdfLibOptions: PdfLib[] = [`paged`, `vivliostyle`, `native`]
+const pdfLibOptions: PdfLib[] = [`native`, `paged`, `vivliostyle`]
 </script>
 
 <template>
@@ -428,8 +428,7 @@ const pdfLibOptions: PdfLib[] = [`paged`, `vivliostyle`, `native`]
                 <div class="font-bold">
                   PDF引擎：
                 </div>
-                <p>建议 paged，除非导出 PDF 有明显问题</p>
-                <p>原生为浏览器/WebView 原生排版。</p>
+                <p>建议 native（浏览器/WebView 原生排版），除非需要更多 PDF 格式控制才需考虑 Paged / vivlio。</p>
               </div>
             </PopoverContent>
           </Popover>
@@ -439,7 +438,7 @@ const pdfLibOptions: PdfLib[] = [`paged`, `vivliostyle`, `native`]
             v-for="value in pdfLibOptions" :key="value" variant="outline" class="w-full"
             :class="{ 'border-black dark:border-white border-2': store.pdfLib === value }" @click="store.pdfLibChanged(value)"
           >
-            {{ value === 'vivliostyle' ? 'vivlio' : value === 'native' ? '原生' : value }}
+            {{ value === 'vivliostyle' ? 'vivlio' : value }}
           </Button>
         </div>
       </div>

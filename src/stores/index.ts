@@ -167,7 +167,7 @@ export const useStore = defineStore(`store`, () => {
   const togglePageBreak = useToggle(isPageBreak)
 
   // pdf 排版引擎
-  const pdfLib = useStorage<PdfLib>(`pdfLib`, `paged`)
+  const pdfLib = useStorage<PdfLib>(`pdfLib`, `native`)
 
   // svg 兼容模式
   const isSvgCompatibility = useStorage(`isSvgCompatibility`, true)
