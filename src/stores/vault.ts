@@ -37,7 +37,7 @@ import {
   writeVaultFile,
   writeVaultMeta,
 } from '@/utils/vaultFs'
-import { desktopPathExists, getDraftAssetsDir, getLegacyLocalImageDir, hydrateVaultHandle, isDesktopVaultFsSupported, isVaultFsSupported, openDesktopPath, pickVaultDirectoryHandle, readDesktopBinaryFile, removeDesktopPath, resolveDesktopChildPath, subscribeVaultFsChanges, toVaultAssetUrl, writeDesktopBinaryFile } from '@/utils/vaultFsAdapter'
+import { desktopPathExists, getDraftAssetsDir, getLegacyLocalImageDir, hydrateVaultHandle, isDesktopVaultFsSupported, isVaultFsSupported, listDesktopDirectory, openDesktopPath, pickVaultDirectoryHandle, readDesktopBinaryFile, removeDesktopPath, resolveDesktopChildPath, subscribeVaultFsChanges, toVaultAssetUrl, writeDesktopBinaryFile } from '@/utils/vaultFsAdapter'
 import { migrateLegacyData } from '@/utils/vaultMigration'
 
 export interface VaultConflict {
@@ -2771,6 +2771,152 @@ export const useVaultStore = defineStore(`vault`, () => {
     return { current, other }
   }
 
+  async function listVaultAssetPaths(handle: FileSystemDirectoryHandle): Promise<string[]> {
+    const results: string[] = []
+    const walk = async (dir: FileSystemDirectoryHandle, prefix: string) => {
+      try {
+        for await (const entry of (dir as any).values()) {
+          if (entry.name.startsWith(`.`)) {
+            continue
+          }
+          const relative = prefix ? `${prefix}/${entry.name}` : entry.name
+          if (entry.kind === `directory`) {
+            await walk(entry as FileSystemDirectoryHandle, relative)
+          }
+          else {
+            results.push(relative)
+          }
+        }
+      }
+      catch {
+        // Ignore missing or unreadable directories.
+      }
+    }
+    try {
+      const assetsDir = await handle.getDirectoryHandle(`assets`)
+      await walk(assetsDir, `assets`)
+    }
+    catch {
+      return []
+    }
+    return results
+  }
+
+  async function listDraftAssetPaths(): Promise<string[]> {
+    if (!isDesktopVaultFsSupported()) {
+      return []
+    }
+    const root = await getDraftAssetsRoot()
+    if (!root) {
+      return []
+    }
+    const results: string[] = []
+    const walk = async (absoluteDir: string, prefix: string) => {
+      const entries = await listDesktopDirectory(absoluteDir)
+      for (const entry of entries) {
+        if (entry.name.startsWith(`.`)) {
+          continue
+        }
+        const relative = prefix ? `${prefix}/${entry.name}` : entry.name
+        const childPath = resolveDesktopChildPath(absoluteDir, entry.name)
+        if (entry.kind === `directory`) {
+          await walk(childPath, relative)
+        }
+        else {
+          results.push(`draft-assets/${relative}`)
+        }
+      }
+    }
+    await walk(root, ``)
+    return results
+  }
+
+  async function findUnusedAttachments(): Promise<string[]> {
+    const store = useStore()
+    if (workspace.value.kind === `drafts`) {
+      const used = new Set<string>()
+      const allPosts = [
+        ...getActiveDraftPostsForRefs(),
+        ...readDraftTrashRecords().flatMap(record => record.posts),
+      ]
+      for (const post of allPosts) {
+        if (post.isFolder) {
+          continue
+        }
+        for (const ref of getDraftAssetRefsFromPosts([post])) {
+          used.add(`draft-assets/${ref}`)
+        }
+      }
+      const assets = await listDraftAssetPaths()
+      return assets.filter(path => !used.has(path)).sort()
+    }
+    if (workspace.value.kind !== `vault`) {
+      return []
+    }
+    const handle = getCurrentVaultHandle()
+    if (!handle) {
+      return []
+    }
+    await flushBeforeSwitch()
+    const used = new Set<string>()
+    for (const post of store.posts) {
+      if (post.isFolder || !post.filePath) {
+        continue
+      }
+      const content = post.id === store.currentPostId && post.contentLoaded
+        ? post.content || ``
+        : await getVaultPostContentForScan(handle, post)
+      for (const ref of extractVaultAssetRefs(content)) {
+        used.add(ref)
+      }
+    }
+    const assets = await listVaultAssetPaths(handle)
+    return assets.filter(path => !used.has(path)).sort()
+  }
+
+  async function trashAttachments(paths: string[]): Promise<number> {
+    const uniquePaths = [...new Set(paths.map(path => normalizeAttachmentSource(path)).filter(Boolean))]
+    if (uniquePaths.length === 0) {
+      return 0
+    }
+    let moved = 0
+    if (workspace.value.kind === `drafts`) {
+      for (const path of uniquePaths) {
+        if (!path.startsWith(`draft-assets/`)) {
+          continue
+        }
+        const record = await moveDraftAssetToTrash(path).catch(() => null)
+        if (record) {
+          moved++
+        }
+      }
+      return moved
+    }
+    if (workspace.value.kind !== `vault`) {
+      return 0
+    }
+    const handle = getCurrentVaultHandle()
+    if (!handle) {
+      return 0
+    }
+    for (const path of uniquePaths) {
+      if (!path.startsWith(`assets/`)) {
+        continue
+      }
+      try {
+        if (!(await vaultPathExists(handle, path, `file`))) {
+          continue
+        }
+        await moveVaultNodeToTrash(handle, path, `file`)
+        moved++
+      }
+      catch (error) {
+        console.warn(`Failed to trash unused attachment: ${path}`, error)
+      }
+    }
+    return moved
+  }
+
   async function readVaultPostContentsForSearch(): Promise<Record<string, string>> {
     if (workspace.value.kind !== `vault`) {
       return {}
@@ -4451,6 +4597,8 @@ export const useVaultStore = defineStore(`vault`, () => {
     countAttachmentReferences,
     readVaultPostContentsForSearch,
     writeVaultPostContentFromSearch,
+    findUnusedAttachments,
+    trashAttachments,
     listTrashEntries,
     restoreTrashEntry,
     permanentlyDeleteTrashEntry,

@@ -3,6 +3,7 @@ import { RotateCcw, Trash2 } from 'lucide-vue-next'
 import { useCustomConfirmDialog } from '@/composables/useCustomConfirmDialog'
 import { useVaultStore } from '@/stores/vault'
 import type { TrashEntryView } from '@/types/vault'
+import { decodeMarkdownAttachmentPath } from '@/utils/attachments'
 
 const open = defineModel<boolean>('open', { default: false })
 const vaultStore = useVaultStore()
@@ -92,6 +93,40 @@ async function removeEntry(id: string) {
   }
 }
 
+async function cleanupUnusedAttachments() {
+  busy.value = true
+  try {
+    const unused = await vaultStore.findUnusedAttachments()
+    if (unused.length === 0) {
+      toast.success(`没有未引用附件`)
+      return
+    }
+    const names = unused
+      .slice(0, 3)
+      .map(path => decodeMarkdownAttachmentPath(path.split(`/`).pop() || path))
+      .join(`、`)
+    const more = unused.length > 3 ? ` 等` : ``
+    const ok = await confirm({
+      title: `清理未引用附件`,
+      description: `发现 ${unused.length} 个未引用附件（${names}${more}），将移到回收站，90 天后自动删除。是否继续？`,
+      confirmText: `移到回收站`,
+    })
+    if (!ok) {
+      return
+    }
+    const moved = await vaultStore.trashAttachments(unused)
+    toast.success(moved > 0 ? `已移动 ${moved} 个未引用附件到回收站` : `没有移动任何附件`)
+    await refresh()
+  }
+  catch (error) {
+    console.error(`Failed to cleanup unused attachments:`, error)
+    toast.error(`清理未引用附件失败`)
+  }
+  finally {
+    busy.value = false
+  }
+}
+
 async function clearAll() {
   const ok = await confirm({
     title: `清空回收站`,
@@ -121,24 +156,34 @@ async function clearAll() {
           删除的内容会保留 90 天，过期后自动永久删除
         </DialogDescription>
       </DialogHeader>
-      <div class="flex items-center gap-1.5">
-        <button
-          v-for="option in [
-            { key: 'all' as const, label: `全部`, count: entries.length },
-            { key: 'document' as const, label: `文档`, count: documentCount },
-            { key: 'asset' as const, label: `附件`, count: assetCount },
-          ]"
-          :key="option.key"
-          type="button"
-          class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs transition-colors"
-          :class="typeFilter === option.key
-            ? 'bg-primary text-primary-foreground'
-            : 'text-muted-foreground hover:bg-accent hover:text-foreground'"
-          @click="typeFilter = option.key"
+      <div class="flex items-center justify-between gap-2">
+        <div class="flex items-center gap-1.5">
+          <button
+            v-for="option in [
+              { key: 'all' as const, label: `全部`, count: entries.length },
+              { key: 'document' as const, label: `文档`, count: documentCount },
+              { key: 'asset' as const, label: `附件`, count: assetCount },
+            ]"
+            :key="option.key"
+            type="button"
+            class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs transition-colors"
+            :class="typeFilter === option.key
+              ? 'bg-primary text-primary-foreground'
+              : 'text-muted-foreground hover:bg-accent hover:text-foreground'"
+            @click="typeFilter = option.key"
+          >
+            <span>{{ option.label }}</span>
+            <span class="opacity-70">{{ option.count }}</span>
+          </button>
+        </div>
+        <Button
+          size="xs"
+          variant="outline"
+          :disabled="busy"
+          @click="cleanupUnusedAttachments"
         >
-          <span>{{ option.label }}</span>
-          <span class="opacity-70">{{ option.count }}</span>
-        </button>
+          清理未引用附件
+        </Button>
       </div>
       <div class="max-h-[50vh] min-h-24 overflow-y-auto">
         <div v-if="loading" class="text-muted-foreground py-8 text-center text-sm">

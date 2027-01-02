@@ -115,6 +115,19 @@ export async function desktopPathExists(targetPath: string): Promise<boolean> {
   }
 }
 
+export async function listDesktopDirectory(targetPath: string): Promise<Array<{ name: string, kind: `file` | `directory` }>> {
+  const bridge = getDesktopBridge()
+  if (!bridge) {
+    return []
+  }
+  try {
+    return await bridge.list(targetPath)
+  }
+  catch {
+    return []
+  }
+}
+
 export async function removeDesktopPath(targetPath: string, recursive = false): Promise<boolean> {
   const bridge = getDesktopBridge()
   if (!bridge) {
