@@ -690,11 +690,14 @@ export async function exportPDFByTauri(content: string) {
     isPageBreak: store.isPageBreak,
   }
 
+  const exportTitle = safeTitle || store.posts[store.currentPostIndex]?.title || `output`
+
   if (pdfRuntime.type === `native`) {
     const bodyDoc = createPDFBody(options, safeTitle, htmlStr, chatVarCss, printMargin, pdfLib)
     const htmlDoc = bodyDoc + tailDoc
     try {
-      await (window as any).__TAURI__.core.invoke(`print_html`, {
+      await (window as any).__TAURI__.core.invoke(`export_pdf`, {
+        title: exportTitle,
         html: htmlDoc,
       })
     }
@@ -722,7 +725,10 @@ export async function exportPDFByTauri(content: string) {
 
           iframeWin.document.title = safeTitle
           const printHtml = iframeWin.document.documentElement.outerHTML.replace(/onload="parent\.printInstance\.runInIframe\(window\)"/g, ``);
-          (window as any).__TAURI__.core.invoke(`print_html`, { html: printHtml }).then(() => {
+          (window as any).__TAURI__.core.invoke(`export_pdf`, {
+            title: exportTitle,
+            html: printHtml,
+          }).then(() => {
             resolve()
             const iframes = document.querySelectorAll(`iframe`)
             iframes.forEach(f => f.remove())
@@ -748,7 +754,8 @@ export async function exportPDFByTauri(content: string) {
     const htmlDoc = bodyDoc + scriptDoc + tailDoc
 
     try {
-      await (window as any).__TAURI__.core.invoke(`print_html`, {
+      await (window as any).__TAURI__.core.invoke(`export_pdf`, {
+        title: exportTitle,
         html: htmlDoc,
       })
     }
