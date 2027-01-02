@@ -556,7 +556,19 @@ export async function exportPDF(content: string) {
       console.error(`无法打开打印窗口`)
       return
     }
-    printWindow.document.write(`${htmlDoc}<script>window.addEventListener('load', () => setTimeout(() => window.print(), 200))</script>`)
+    printWindow.document.write(`${htmlDoc}<script>
+window.addEventListener('load', () => {
+  setTimeout(() => {
+    const closePrintWindow = () => {
+      try { window.close() } catch (e) {}
+    }
+    window.onafterprint = closePrintWindow
+    window.addEventListener('afterprint', closePrintWindow, { once: true })
+    window.print()
+    setTimeout(closePrintWindow, 500)
+  }, 200)
+})
+</script>`)
     printWindow.document.close()
     return
   }
