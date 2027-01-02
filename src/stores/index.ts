@@ -217,6 +217,9 @@ export const useStore = defineStore(`store`, () => {
   const skipOnboarding = useStorage<boolean>(`skip_onboarding`, false)
   // Collapse unrelated folders when revealing the active file.
   const autoCollapse = useStorage<boolean>(addPrefix(`auto_collapse_tree`), false)
+  function autoCollapseChanged(value: boolean) {
+    autoCollapse.value = value
+  }
 
   const isOpenRightSlider = useStorage(addPrefix(`is_open_right_slider`), false)
   const isOpenLeftSlider = useStorage(addPrefix(`is_open_left_slider`), true)
@@ -1608,6 +1611,7 @@ export const useStore = defineStore(`store`, () => {
     isOpenRightSlider,
     skipOnboarding,
     autoCollapse,
+    autoCollapseChanged,
 
     titleList,
     isMobile,
