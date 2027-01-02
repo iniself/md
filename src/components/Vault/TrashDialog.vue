@@ -176,14 +176,14 @@ async function clearAll() {
             <span class="opacity-70">{{ option.count }}</span>
           </button>
         </div>
-        <Button
-          size="xs"
-          variant="outline"
+        <button
+          type="button"
+          class="text-muted-foreground hover:bg-accent hover:text-foreground inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs transition-colors disabled:pointer-events-none disabled:opacity-50"
           :disabled="busy"
           @click="cleanupUnusedAttachments"
         >
           清理未引用附件
-        </Button>
+        </button>
       </div>
       <div class="max-h-[50vh] min-h-24 overflow-y-auto">
         <div v-if="loading" class="text-muted-foreground py-8 text-center text-sm">

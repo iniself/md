@@ -12,6 +12,12 @@ const { readingTime, viewMode, isMobile, previewDevice } = storeToRefs(store)
 const currentPost = computed(() => store.getPostById(store.currentPostId))
 const isTrashDialogOpen = ref(false)
 
+function openTrashDialog(e: MouseEvent) {
+  const target = e.currentTarget as HTMLElement | null
+  target?.blur()
+  isTrashDialogOpen.value = true
+}
+
 const saveIndicator = computed<{
   kind: `error` | `conflict`
   label: string
@@ -176,13 +182,13 @@ const showDeviceToggle = computed(() => viewMode.value !== `edit` && !isMobile.v
           </TooltipContent>
         </Tooltip>
 
-        <Tooltip>
+        <Tooltip v-if="!isTrashDialogOpen">
           <TooltipTrigger as-child>
             <button
               type="button"
               aria-label="回收站"
               class="text-muted-foreground hover:bg-accent hover:text-foreground flex cursor-pointer items-center rounded-sm px-1.5 py-0.5 transition-all duration-200"
-              @click="isTrashDialogOpen = true"
+              @click="openTrashDialog"
             >
               <Trash2 class="size-3" />
             </button>
@@ -191,6 +197,15 @@ const showDeviceToggle = computed(() => viewMode.value !== `edit` && !isMobile.v
             <p>回收站</p>
           </TooltipContent>
         </Tooltip>
+        <button
+          v-else
+          type="button"
+          aria-label="回收站"
+          class="text-muted-foreground hover:bg-accent hover:text-foreground flex cursor-pointer items-center rounded-sm px-1.5 py-0.5 transition-all duration-200"
+          @click="isTrashDialogOpen = true"
+        >
+          <Trash2 class="size-3" />
+        </button>
 
         <span class="text-border hidden sm:block">·</span>
 

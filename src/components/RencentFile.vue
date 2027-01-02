@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Check, Download, FileCode, FileText, Folder, FolderOpen, FolderPlus, Image, RefreshCw, Upload, X } from 'lucide-vue-next'
+import { BrushCleaning, Check, Download, FileCode, FileText, Folder, FolderOpen, FolderPlus, Image, RefreshCw, Upload, X } from 'lucide-vue-next'
 import { toast } from 'vue-sonner'
 import {
   Command,
@@ -16,10 +16,12 @@ import {
   DialogContent,
 } from '@/components/ui/dialog'
 
+import { useCustomConfirmDialog } from '@/composables/useCustomConfirmDialog'
 import { useVaultPicker } from '@/composables/useVaultPicker'
 import { ctrlSign, shiftSign } from '@/config'
 import { useVaultStore } from '@/stores/vault'
 import type { VaultSummary } from '@/types/vault'
+import { decodeMarkdownAttachmentPath } from '@/utils/attachments'
 
 const emit = defineEmits<{
   searchResultOpened: [postId: string]
@@ -28,7 +30,45 @@ const emit = defineEmits<{
 const store = useStore()
 const vaultStore = useVaultStore()
 const { pickVault, dialog: pickerDialog } = useVaultPicker()
+const { confirm, dialog: confirmDialog } = useCustomConfirmDialog()
 const openedCommandPalette = defineModel<boolean>('openedCommandPalette')
+const cleaningUnusedAttachments = ref(false)
+
+async function cleanupUnusedAttachments() {
+  if (cleaningUnusedAttachments.value) {
+    return
+  }
+  cleaningUnusedAttachments.value = true
+  try {
+    const unused = await vaultStore.findUnusedAttachments()
+    if (unused.length === 0) {
+      toast.success(`没有未引用附件`)
+      return
+    }
+    const names = unused
+      .slice(0, 3)
+      .map(path => decodeMarkdownAttachmentPath(path.split(`/`).pop() || path))
+      .join(`、`)
+    const more = unused.length > 3 ? ` 等` : ``
+    const ok = await confirm({
+      title: `清理未引用附件`,
+      description: `发现 ${unused.length} 个未引用附件（${names}${more}），将移到回收站，90 天后自动删除。是否继续？`,
+      confirmText: `移到回收站`,
+    })
+    if (!ok) {
+      return
+    }
+    const moved = await vaultStore.trashAttachments(unused)
+    toast.success(moved > 0 ? `已移动 ${moved} 个未引用附件到回收站` : `没有移动任何附件`)
+  }
+  catch (error) {
+    console.error(`Failed to cleanup unused attachments:`, error)
+    toast.error(`清理未引用附件失败`)
+  }
+  finally {
+    cleaningUnusedAttachments.value = false
+  }
+}
 
 // 搜索关键字
 const searchWord = ref('')
@@ -55,6 +95,15 @@ const commandGroup = [
     kbd: [],
     action: () => {
       void vaultStore.refreshCurrent()
+    },
+  },
+  {
+    label: '清理未引用附件',
+    description: '扫描并清理当前工作区未被引用的本地附件',
+    icon: BrushCleaning,
+    kbd: [],
+    action: () => {
+      void cleanupUnusedAttachments()
     },
   },
   {
@@ -462,4 +511,5 @@ function changeTab(tab: 'recent' | 'commands') {
     </DialogContent>
   </Dialog>
   <component :is="pickerDialog" />
+  <component :is="confirmDialog" />
 </template>
