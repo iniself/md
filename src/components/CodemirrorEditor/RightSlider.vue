@@ -428,7 +428,7 @@ const pdfLibOptions: PdfLib[] = [`native`, `paged`, `vivliostyle`]
                 <div class="font-bold">
                   PDF引擎：
                 </div>
-                <p>建议 native（浏览器/WebView 原生排版），除非需要更多 PDF 格式控制才需考虑 Paged / vivlio。</p>
+                <p>建议 native（浏览器 / webview 原生排版），除非需要更多 pdf 格式控制才需考虑 paged / vivlio。</p>
               </div>
             </PopoverContent>
           </Popover>
