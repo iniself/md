@@ -185,7 +185,7 @@ function closeAttachmentMenu() {
 }
 
 function onPreviewAttachmentMenuButtonClick(e: MouseEvent) {
-  const button = (e.target as HTMLElement).closest(`[data-attachment-menu-btn]`) as HTMLElement | null
+  const button = (e.target as HTMLElement).closest(`[data-attachment-pdf-action]`) as HTMLElement | null
   if (!button) {
     return false
   }
@@ -196,12 +196,12 @@ function onPreviewAttachmentMenuButtonClick(e: MouseEvent) {
   }
   e.preventDefault()
   e.stopPropagation()
-  const rect = button.getBoundingClientRect()
-  attachmentMenu.value = {
-    x: rect.left,
-    y: rect.bottom + 4,
-    src,
-    kind: `pdf`,
+  const action = button.getAttribute(`data-attachment-pdf-action`)
+  if (action === `rename`) {
+    openRenameAttachmentDialog(src)
+  }
+  else if (action === `delete`) {
+    void requestDeleteAttachment(src)
   }
   return true
 }
@@ -214,15 +214,19 @@ async function openAttachmentFromMenu() {
   }
 }
 
+function openRenameAttachmentDialog(src: string) {
+  attachmentMenu.value = null
+  attachmentRenameSrc.value = src
+  attachmentRenameInput.value = getAttachmentDisplayName(src)
+  isOpenAttachmentRenameDialog.value = true
+}
+
 function startRenameAttachmentFromMenu() {
   const menu = attachmentMenu.value
   if (!menu) {
     return
   }
-  attachmentMenu.value = null
-  attachmentRenameSrc.value = menu.src
-  attachmentRenameInput.value = getAttachmentDisplayName(menu.src)
-  isOpenAttachmentRenameDialog.value = true
+  openRenameAttachmentDialog(menu.src)
 }
 
 async function confirmRenameAttachment() {
@@ -235,13 +239,9 @@ async function confirmRenameAttachment() {
   }
 }
 
-async function deleteAttachmentFromMenu() {
-  const menu = attachmentMenu.value
-  if (!menu) {
-    return
-  }
+async function requestDeleteAttachment(src: string) {
   attachmentMenu.value = null
-  const stats = vaultStore.countAttachmentReferences(menu.src)
+  const stats = vaultStore.countAttachmentReferences(src)
   const currentPart = stats.current > 0
     ? `移除当前文档 ${stats.current} 处引用`
     : `移除当前文档中的引用`
@@ -257,7 +257,15 @@ async function deleteAttachmentFromMenu() {
   if (!ok) {
     return
   }
-  await vaultStore.deleteVaultAttachment(menu.src)
+  await vaultStore.deleteVaultAttachment(src)
+}
+
+async function deleteAttachmentFromMenu() {
+  const menu = attachmentMenu.value
+  if (!menu) {
+    return
+  }
+  await requestDeleteAttachment(menu.src)
 }
 
 const timeout = ref<NodeJS.Timeout>()

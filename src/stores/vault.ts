@@ -995,19 +995,36 @@ export const useVaultStore = defineStore(`vault`, () => {
       }
       else if (ext === `pdf`) {
         const wrapper = document.createElement(`div`)
-        wrapper.style.cssText = `position:relative;width:100%;`
+        wrapper.className = `border rounded-md overflow-hidden w-full`
+        const bar = document.createElement(`div`)
+        bar.className = `flex items-center justify-between gap-2 border-b bg-muted/30 px-2 py-1 text-xs text-muted-foreground`
+        const nameEl = document.createElement(`span`)
+        nameEl.className = `min-w-0 truncate`
+        nameEl.textContent = name
+        const actions = document.createElement(`div`)
+        actions.className = `flex shrink-0 items-center gap-0.5`
+        const renameButton = document.createElement(`button`)
+        renameButton.type = `button`
+        renameButton.setAttribute(`data-attachment-pdf-action`, `rename`)
+        renameButton.setAttribute(`title`, `重命名`)
+        renameButton.setAttribute(`aria-label`, `重命名`)
+        renameButton.className = `text-muted-foreground hover:bg-accent hover:text-foreground inline-flex size-5 items-center justify-center rounded transition-colors`
+        renameButton.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>`
+        const deleteButton = document.createElement(`button`)
+        deleteButton.type = `button`
+        deleteButton.setAttribute(`data-attachment-pdf-action`, `delete`)
+        deleteButton.setAttribute(`title`, `删除`)
+        deleteButton.setAttribute(`aria-label`, `删除`)
+        deleteButton.className = `text-muted-foreground hover:bg-accent hover:text-foreground inline-flex size-5 items-center justify-center rounded transition-colors`
+        deleteButton.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>`
+        actions.append(renameButton, deleteButton)
+        bar.append(nameEl, actions)
         const iframe = document.createElement(`iframe`)
         iframe.src = url
         iframe.setAttribute(`data-vault-attachment-src`, src)
-        iframe.style.cssText = `width:100%;height:480px;border:1px solid rgba(128,128,128,.35);border-radius:6px;`
+        iframe.style.cssText = `display:block;width:100%;height:480px;border:0;`
         iframe.setAttribute(`title`, name)
-        wrapper.appendChild(iframe)
-        const menuButton = document.createElement(`button`)
-        menuButton.type = `button`
-        menuButton.setAttribute(`data-attachment-menu-btn`, `1`)
-        menuButton.textContent = `⋯`
-        menuButton.style.cssText = `position:absolute;top:6px;right:6px;z-index:2;width:26px;height:26px;border:1px solid rgba(128,128,128,.35);border-radius:6px;background:rgba(255,255,255,.85);color:#333;font-size:16px;line-height:1;cursor:pointer;`
-        wrapper.appendChild(menuButton)
+        wrapper.append(bar, iframe)
         media = wrapper
       }
       else {
