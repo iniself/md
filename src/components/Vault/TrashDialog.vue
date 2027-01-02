@@ -11,6 +11,19 @@ const { confirm, dialog: confirmDialog } = useCustomConfirmDialog()
 const entries = ref<TrashEntryView[]>([])
 const loading = ref(false)
 const busy = ref(false)
+const typeFilter = ref<`all` | `document` | `asset`>(`all`)
+
+const documentCount = computed(() => entries.value.filter(entry => entry.kind !== `asset`).length)
+const assetCount = computed(() => entries.value.filter(entry => entry.kind === `asset`).length)
+const filteredEntries = computed(() => {
+  if (typeFilter.value === `document`) {
+    return entries.value.filter(entry => entry.kind !== `asset`)
+  }
+  if (typeFilter.value === `asset`) {
+    return entries.value.filter(entry => entry.kind === `asset`)
+  }
+  return entries.value
+})
 
 async function refresh() {
   loading.value = true
@@ -105,6 +118,25 @@ async function clearAll() {
           删除的内容会保留 90 天，过期后自动永久删除
         </DialogDescription>
       </DialogHeader>
+      <div class="flex items-center gap-1.5">
+        <button
+          v-for="option in [
+            { key: 'all' as const, label: `全部`, count: entries.length },
+            { key: 'document' as const, label: `文档`, count: documentCount },
+            { key: 'asset' as const, label: `附件`, count: assetCount },
+          ]"
+          :key="option.key"
+          type="button"
+          class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs transition-colors"
+          :class="typeFilter === option.key
+            ? 'bg-primary text-primary-foreground'
+            : 'text-muted-foreground hover:bg-accent hover:text-foreground'"
+          @click="typeFilter = option.key"
+        >
+          <span>{{ option.label }}</span>
+          <span class="opacity-70">{{ option.count }}</span>
+        </button>
+      </div>
       <div class="max-h-[50vh] min-h-24 overflow-y-auto">
         <div v-if="loading" class="text-muted-foreground py-8 text-center text-sm">
           加载中...
@@ -112,9 +144,12 @@ async function clearAll() {
         <div v-else-if="entries.length === 0" class="text-muted-foreground py-8 text-center text-sm">
           回收站是空的
         </div>
+        <div v-else-if="filteredEntries.length === 0" class="text-muted-foreground py-8 text-center text-sm">
+          暂无{{ typeFilter === `asset` ? `附件` : `文档` }}
+        </div>
         <div v-else class="space-y-2">
           <div
-            v-for="entry in entries"
+            v-for="entry in filteredEntries"
             :key="entry.id"
             class="flex items-center gap-2 border rounded p-2"
           >
