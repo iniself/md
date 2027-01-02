@@ -13,6 +13,51 @@ const { dialog } = useCustomConfirmDialog()
 
 const store = useStore()
 const vaultStore = useVaultStore()
+const postSliderRef = useTemplateRef<HTMLElement>(`postSliderRef`)
+
+function getPostAncestorIds(postId: string) {
+  const ancestors = new Set<string>()
+  let parentId = store.getPostById(postId)?.parentId ?? null
+  while (parentId) {
+    const parent = store.getPostById(parentId)
+    if (!parent || !parent.isFolder) {
+      break
+    }
+    ancestors.add(parent.id)
+    parentId = parent.parentId ?? null
+  }
+  return ancestors
+}
+
+async function revealActivePost() {
+  const post = store.getPostById(store.currentPostId)
+  if (!post || post.isFolder) {
+    return
+  }
+  const ancestors = getPostAncestorIds(post.id)
+  if (store.autoCollapse) {
+    for (const item of store.posts) {
+      if (item.isFolder) {
+        item.collapsed = !ancestors.has(item.id)
+      }
+    }
+  }
+  else {
+    for (const id of ancestors) {
+      const parent = store.getPostById(id)
+      if (parent) {
+        parent.collapsed = false
+      }
+    }
+  }
+  await nextTick()
+  const activeEl = postSliderRef.value?.querySelector(`[data-post-id="${post.id}"]`) as HTMLElement | null
+  activeEl?.scrollIntoView({ block: `nearest` })
+}
+
+watch(() => store.currentPostId, () => {
+  void revealActivePost()
+})
 
 /* ============ 新增内容 ============ */
 const parentId = ref<string | null>(null)
@@ -539,6 +584,7 @@ async function handleSelectPost(postId: string) {
   }
   store.currentPostId = postId
   await nextTick()
+  await revealActivePost()
   await vaultStore.checkCurrentExternalChange()
 }
 </script>
@@ -546,6 +592,7 @@ async function handleSelectPost(postId: string) {
 <template>
   <!-- 侧栏外框 -->
   <div
+    ref="postSliderRef"
     class="h-full w-full overflow-hidden border-2 border-dashed bg-gray/20 transition-colors duration-300 dark:bg-[#191c20]"
     :class="{
       'border-gray-700 bg-gray-400/50 dark:border-gray-200 dark:bg-gray-500/50': dragover,

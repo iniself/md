@@ -103,6 +103,7 @@ function getSaveState(post: TreeNode) {
 <template>
   <div v-for="post in props.sortedPosts.filter(p => (props.parentId == null && p.parentId == null) || p.parentId === props.parentId)" :key="post.id">
     <a
+      :data-post-id="post.id"
       class="w-full inline-flex cursor-pointer items-center gap-1 rounded p-2 text-sm transition-colors"
       :class="[
         // eslint-disable-next-line vue/prefer-separate-static-class

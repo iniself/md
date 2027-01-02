@@ -154,6 +154,13 @@ const formatOptions = ref<Format[]>([`rgb`, `hex`, `hsl`, `hsv`])
         </div>
       </div>
       <div class="space-y-2">
+        <h2>自动折叠</h2>
+        <div class="flex items-center justify-between gap-2 border rounded px-3 py-2">
+          <span class="text-muted-foreground text-xs">打开文件时折叠其他目录</span>
+          <Switch v-model:checked="store.autoCollapse" />
+        </div>
+      </div>
+      <div class="space-y-2">
         <h2>图注格式</h2>
         <div class="grid grid-cols-3 justify-items-center gap-2">
           <Button
