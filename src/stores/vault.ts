@@ -50,6 +50,7 @@ export type VaultGateState = `loading` | `onboarding` | `needs-permission` | `ch
 
 const DRAFTS_NAMESPACE = `drafts`
 const DRAFTS_TRASH_STORAGE_KEY = addPrefix(`drafts_trash_v1`)
+const DRAFTS_ASSET_TRASH_STORAGE_KEY = addPrefix(`drafts_asset_trash_v1`)
 const TRASH_RETENTION_MS = 90 * 24 * 60 * 60 * 1000
 const VAULT_TRASH_INDEX_PATH = `.docsplus/trash/index.json`
 const ACTIVE_VAULT_KEY = addPrefix(`vault_active_id`)
@@ -74,6 +75,14 @@ interface DraftTrashRecord {
   originalParentId: string | null
   deletedAt: number
   posts: Post[]
+}
+
+interface DraftAssetTrashRecord {
+  id: string
+  name: string
+  originalPath: string
+  trashRelativePath: string
+  deletedAt: number
 }
 const IGNORED_NAME_CHARS = /[\\/:*?"<>|]/
 
@@ -2704,7 +2713,111 @@ export const useVaultStore = defineStore(`vault`, () => {
     return result.removed
   }
 
+  async function renameDraftAttachment(relativePath: string, newFileNameInput: string): Promise<boolean> {
+    let source = ``
+    try {
+      source = normalizeAttachmentSource(relativePath)
+    }
+    catch {
+      return false
+    }
+    if (!source.startsWith(`draft-assets/`)) {
+      return false
+    }
+    const draftRoot = await getDraftAssetsRoot()
+    if (!draftRoot) {
+      return false
+    }
+    const sourceRel = normalizeVaultPath(source.replace(/^draft-assets\//, ``))
+    const sourceAbs = resolveDesktopChildPath(draftRoot, sourceRel)
+    if (!(await desktopPathExists(sourceAbs))) {
+      toast.error(`附件不存在`)
+      return false
+    }
+    const { parent, name: oldName } = splitVaultPath(source)
+    const oldExtIndex = oldName.lastIndexOf(`.`)
+    const oldExt = oldExtIndex > 0 ? oldName.slice(oldExtIndex) : ``
+    let newName = newFileNameInput.trim()
+    if (!newName) {
+      toast.error(`文件名不能为空`)
+      return false
+    }
+    if (newName.lastIndexOf(`.`) <= 0 && oldExt) {
+      newName = `${newName}${oldExt}`
+    }
+    const validationError = validateAttachmentFileName(newName)
+    if (validationError) {
+      toast.error(validationError)
+      return false
+    }
+    if (newName === oldName) {
+      return true
+    }
+    const newPath = joinVaultPath(parent, newName)
+    const newAbs = resolveDesktopChildPath(draftRoot, normalizeVaultPath(newPath.replace(/^draft-assets\//, ``)))
+    if (await desktopPathExists(newAbs)) {
+      toast.error(`目标位置已存在同名文件`)
+      return false
+    }
+    try {
+      const bytes = await readDesktopBinaryFile(sourceAbs)
+      if (!bytes) {
+        toast.error(`读取附件失败`)
+        return false
+      }
+      await writeDesktopBinaryFile(newAbs, new Uint8Array(bytes))
+      await removeDesktopPath(sourceAbs, false)
+      const changed = updateDraftReferencesForRename(source, newPath)
+      toast.success(changed > 0 ? `已重命名并更新 ${changed} 篇草稿引用` : `已重命名`)
+      return true
+    }
+    catch (error) {
+      console.error(`Failed to rename draft attachment:`, error)
+      toast.error(`重命名附件失败`)
+      return false
+    }
+  }
+
+  async function deleteDraftAttachment(relativePath: string): Promise<boolean> {
+    let source = ``
+    try {
+      source = normalizeAttachmentSource(relativePath)
+    }
+    catch {
+      return false
+    }
+    if (!source.startsWith(`draft-assets/`)) {
+      return false
+    }
+    const draftRoot = await getDraftAssetsRoot()
+    if (!draftRoot) {
+      return false
+    }
+    const sourceAbs = resolveDesktopChildPath(draftRoot, normalizeVaultPath(source.replace(/^draft-assets\//, ``)))
+    if (!(await desktopPathExists(sourceAbs))) {
+      return false
+    }
+    try {
+      const record = await moveDraftAssetToTrash(source)
+      if (!record) {
+        toast.error(`删除附件失败`)
+        return false
+      }
+      const removed = await removeCurrentDraftPostAttachmentReferences(source)
+      toast.success(removed > 0 ? `附件已移到回收站，已移除当前文档 ${removed} 处引用` : `附件已移到回收站`)
+      return true
+    }
+    catch (error) {
+      console.error(`Failed to delete draft attachment:`, error)
+      toast.error(`删除附件失败`)
+      return false
+    }
+  }
+
   async function renameVaultAttachment(relativePath: string, newFileNameInput: string): Promise<boolean> {
+    if (workspace.value.kind === `drafts`) {
+      return await renameDraftAttachment(relativePath, newFileNameInput)
+    }
     if (workspace.value.kind !== `vault`) {
       return false
     }
@@ -2767,6 +2880,9 @@ export const useVaultStore = defineStore(`vault`, () => {
   }
 
   async function deleteVaultAttachment(relativePath: string): Promise<boolean> {
+    if (workspace.value.kind === `drafts`) {
+      return await deleteDraftAttachment(relativePath)
+    }
     if (workspace.value.kind !== `vault`) {
       return false
     }
@@ -2900,6 +3016,150 @@ export const useVaultStore = defineStore(`vault`, () => {
     localStorage.setItem(DRAFTS_TRASH_STORAGE_KEY, JSON.stringify(records))
   }
 
+  function readDraftAssetTrashRecords(): DraftAssetTrashRecord[] {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(DRAFTS_ASSET_TRASH_STORAGE_KEY) || `[]`)
+      if (!Array.isArray(parsed)) {
+        return []
+      }
+      return parsed.filter((item: any) => (
+        item
+        && typeof item.id === `string`
+        && typeof item.name === `string`
+        && typeof item.originalPath === `string`
+        && typeof item.trashRelativePath === `string`
+        && typeof item.deletedAt === `number`
+      ))
+    }
+    catch {
+      return []
+    }
+  }
+
+  function writeDraftAssetTrashRecords(records: DraftAssetTrashRecord[]) {
+    localStorage.setItem(DRAFTS_ASSET_TRASH_STORAGE_KEY, JSON.stringify(records))
+  }
+
+  function findAvailableDraftAssetTrashRelativePath(root: string, baseRelativePath: string) {
+    let candidate = normalizeVaultPath(baseRelativePath)
+    let index = 0
+    return (async () => {
+      while (await desktopPathExists(resolveDesktopChildPath(root, candidate))) {
+        const { parent, name } = splitVaultPath(candidate)
+        const { base, ext } = splitFileName(name)
+        index++
+        candidate = joinVaultPath(parent, `${base}-${index}${ext}`)
+      }
+      return candidate
+    })()
+  }
+
+  async function findAvailableDraftAssetPath(root: string, desiredMarkdownPath: string) {
+    const relPath = normalizeVaultPath(desiredMarkdownPath.replace(/^draft-assets\//, ``))
+    const { parent, name } = splitVaultPath(relPath)
+    const { base, ext } = splitFileName(name)
+    let candidateRel = relPath
+    let index = 0
+    while (await desktopPathExists(resolveDesktopChildPath(root, candidateRel))) {
+      index++
+      candidateRel = joinVaultPath(parent, `${base}-${index}${ext}`)
+    }
+    return `draft-assets/${candidateRel}`
+  }
+
+  function updateDraftReferencesForRename(oldPath: string, newPath: string) {
+    const store = useStore()
+    let changed = 0
+    let currentChanged = false
+    for (const post of store.posts) {
+      if (post.isFolder) {
+        continue
+      }
+      const next = replaceAttachmentPathInMarkdown(post.content || ``, oldPath, newPath)
+      if (next === post.content) {
+        continue
+      }
+      post.content = next
+      store.updatePostContent(post.id, next)
+      if (post.id === store.currentPostId) {
+        currentChanged = true
+      }
+      changed++
+    }
+    if (changed > 0) {
+      if (currentChanged) {
+        const currentPost = store.getPostById(store.currentPostId)
+        if (currentPost && !currentPost.isFolder) {
+          store.syncFileToPost(currentPost.id, currentPost.content)
+        }
+      }
+      store.persistWorkspace()
+    }
+    return changed
+  }
+
+  async function removeCurrentDraftPostAttachmentReferences(oldPath: string) {
+    const store = useStore()
+    const currentPost = store.getPostById(store.currentPostId)
+    if (!currentPost || currentPost.isFolder) {
+      return 0
+    }
+    const result = removeAttachmentReferencesFromMarkdown(currentPost.content || ``, oldPath)
+    if (result.removed === 0 || result.content === currentPost.content) {
+      return 0
+    }
+    currentPost.content = result.content
+    store.updatePostContent(currentPost.id, result.content)
+    store.syncFileToPost(currentPost.id, result.content)
+    store.persistWorkspace()
+    return result.removed
+  }
+
+  async function moveDraftAssetToTrash(sourceMarkdownPath: string): Promise<DraftAssetTrashRecord | null> {
+    const root = await getDraftAssetsRoot()
+    if (!root) {
+      return null
+    }
+    const source = normalizeAttachmentSource(sourceMarkdownPath)
+    if (!source.startsWith(`draft-assets/`)) {
+      return null
+    }
+    const relPath = normalizeVaultPath(source.replace(/^draft-assets\//, ``))
+    const sourceAbs = resolveDesktopChildPath(root, relPath)
+    const bytes = await readDesktopBinaryFile(sourceAbs)
+    if (!bytes) {
+      return null
+    }
+    const dateDir = getDateDirName()
+    const trashRelativePath = await findAvailableDraftAssetTrashRelativePath(root, `.trash/${dateDir}/${relPath}`)
+    await writeDesktopBinaryFile(resolveDesktopChildPath(root, trashRelativePath), new Uint8Array(bytes))
+    await removeDesktopPath(sourceAbs, false)
+    const record: DraftAssetTrashRecord = {
+      id: uuid(),
+      name: source.split(`/`).pop() || source,
+      originalPath: source,
+      trashRelativePath,
+      deletedAt: Date.now(),
+    }
+    const records = readDraftAssetTrashRecords()
+    records.unshift(record)
+    writeDraftAssetTrashRecords(records)
+    return record
+  }
+
+  async function removeDraftAssetTrashFiles(records: DraftAssetTrashRecord[]) {
+    if (records.length === 0) {
+      return
+    }
+    const root = await getDraftAssetsRoot()
+    if (!root) {
+      return
+    }
+    for (const record of records) {
+      await removeDesktopPath(resolveDesktopChildPath(root, record.trashRelativePath), false)
+    }
+  }
+
   function getDraftAssetRefsFromPosts(posts: Post[]): string[] {
     const refs = new Set<string>()
     const regex = /draft-assets\/([^\s)"'<>]+)/g
@@ -2950,23 +3210,26 @@ export const useVaultStore = defineStore(`vault`, () => {
   }
 
   async function cleanupExpiredDraftTrash() {
-    const records = readDraftTrashRecords()
-    if (records.length === 0) {
-      return
-    }
     const now = Date.now()
+    const records = readDraftTrashRecords()
     const expired = records.filter(record => now - record.deletedAt > TRASH_RETENTION_MS)
-    if (expired.length === 0) {
-      return
+    if (expired.length > 0) {
+      const remaining = records.filter(record => now - record.deletedAt <= TRASH_RETENTION_MS)
+      writeDraftTrashRecords(remaining)
+      await cleanupUnreferencedDraftAssets(expired.flatMap(record => record.posts), remaining)
     }
-    const remaining = records.filter(record => now - record.deletedAt <= TRASH_RETENTION_MS)
-    writeDraftTrashRecords(remaining)
-    await cleanupUnreferencedDraftAssets(expired.flatMap(record => record.posts), remaining)
+    const assetRecords = readDraftAssetTrashRecords()
+    const expiredAssets = assetRecords.filter(record => now - record.deletedAt > TRASH_RETENTION_MS)
+    if (expiredAssets.length > 0) {
+      const remainingAssets = assetRecords.filter(record => now - record.deletedAt <= TRASH_RETENTION_MS)
+      writeDraftAssetTrashRecords(remainingAssets)
+      await removeDraftAssetTrashFiles(expiredAssets)
+    }
   }
 
   async function listTrashEntries(): Promise<TrashEntryView[]> {
     if (workspace.value.kind === `drafts`) {
-      return readDraftTrashRecords()
+      const postEntries = readDraftTrashRecords()
         .map(record => ({
           id: record.id,
           name: record.name,
@@ -2975,7 +3238,16 @@ export const useVaultStore = defineStore(`vault`, () => {
           originalPath: record.originalPath,
           source: `drafts` as const,
         }))
-        .sort((a, b) => b.deletedAt - a.deletedAt)
+      const assetEntries = readDraftAssetTrashRecords()
+        .map(record => ({
+          id: record.id,
+          name: record.name,
+          kind: `asset` as const,
+          deletedAt: record.deletedAt,
+          originalPath: record.originalPath,
+          source: `drafts` as const,
+        }))
+      return [...postEntries, ...assetEntries].sort((a, b) => b.deletedAt - a.deletedAt)
     }
     const handle = getCurrentVaultHandle()
     if (!handle) {
@@ -2991,24 +3263,51 @@ export const useVaultStore = defineStore(`vault`, () => {
     if (workspace.value.kind === `drafts`) {
       const records = readDraftTrashRecords()
       const index = records.findIndex(record => record.id === id)
-      if (index === -1) {
+      if (index !== -1) {
+        const record = records[index]
+        const store = useStore()
+        const parent = record.originalParentId ? store.getPostById(record.originalParentId) : null
+        const restoredPosts = record.posts.map(post => ({
+          ...post,
+          createDatetime: new Date(post.createDatetime),
+          updateDatetime: new Date(post.updateDatetime),
+        }))
+        const root = restoredPosts.find(post => post.id === record.rootId) || restoredPosts[0]
+        root.parentId = parent?.isFolder ? parent.id : null
+        records.splice(index, 1)
+        writeDraftTrashRecords(records)
+        store.replaceWorkspacePosts([...store.posts, ...restoredPosts], root.isFolder ? null : root.id)
+        store.refreshSubtreePaths(root.id)
+        updateDraftCount()
+        toast.success(`已恢复`)
+        return true
+      }
+      const assetRecords = readDraftAssetTrashRecords()
+      const assetIndex = assetRecords.findIndex(record => record.id === id)
+      if (assetIndex === -1) {
         return false
       }
-      const record = records[index]
-      const store = useStore()
-      const parent = record.originalParentId ? store.getPostById(record.originalParentId) : null
-      const restoredPosts = record.posts.map(post => ({
-        ...post,
-        createDatetime: new Date(post.createDatetime),
-        updateDatetime: new Date(post.updateDatetime),
-      }))
-      const root = restoredPosts.find(post => post.id === record.rootId) || restoredPosts[0]
-      root.parentId = parent?.isFolder ? parent.id : null
-      records.splice(index, 1)
-      writeDraftTrashRecords(records)
-      store.replaceWorkspacePosts([...store.posts, ...restoredPosts], root.isFolder ? null : root.id)
-      store.refreshSubtreePaths(root.id)
-      updateDraftCount()
+      const assetRecord = assetRecords[assetIndex]
+      const draftRoot = await getDraftAssetsRoot()
+      if (!draftRoot) {
+        return false
+      }
+      const bytes = await readDesktopBinaryFile(resolveDesktopChildPath(draftRoot, assetRecord.trashRelativePath))
+      if (!bytes) {
+        toast.error(`恢复失败：回收附件不存在`)
+        return false
+      }
+      const targetPath = await findAvailableDraftAssetPath(draftRoot, assetRecord.originalPath)
+      await writeDesktopBinaryFile(
+        resolveDesktopChildPath(draftRoot, targetPath.replace(/^draft-assets\//, ``)),
+        new Uint8Array(bytes),
+      )
+      await removeDesktopPath(resolveDesktopChildPath(draftRoot, assetRecord.trashRelativePath), false)
+      assetRecords.splice(assetIndex, 1)
+      writeDraftAssetTrashRecords(assetRecords)
+      if (targetPath !== assetRecord.originalPath) {
+        updateDraftReferencesForRename(assetRecord.originalPath, targetPath)
+      }
       toast.success(`已恢复`)
       return true
     }
@@ -3099,11 +3398,20 @@ export const useVaultStore = defineStore(`vault`, () => {
     if (workspace.value.kind === `drafts`) {
       const records = readDraftTrashRecords()
       const index = records.findIndex(record => record.id === id)
-      if (index === -1) {
+      if (index !== -1) {
+        const [record] = records.splice(index, 1)
+        await permanentlyDeleteDraftTrashRecord(record, records)
+        toast.success(`已永久删除`)
+        return true
+      }
+      const assetRecords = readDraftAssetTrashRecords()
+      const assetIndex = assetRecords.findIndex(record => record.id === id)
+      if (assetIndex === -1) {
         return false
       }
-      const [record] = records.splice(index, 1)
-      await permanentlyDeleteDraftTrashRecord(record, records)
+      const [assetRecord] = assetRecords.splice(assetIndex, 1)
+      writeDraftAssetTrashRecords(assetRecords)
+      await removeDraftAssetTrashFiles([assetRecord])
       toast.success(`已永久删除`)
       return true
     }
@@ -3138,11 +3446,18 @@ export const useVaultStore = defineStore(`vault`, () => {
   async function emptyTrash(): Promise<boolean> {
     if (workspace.value.kind === `drafts`) {
       const records = readDraftTrashRecords()
-      if (records.length === 0) {
+      const assetRecords = readDraftAssetTrashRecords()
+      if (records.length === 0 && assetRecords.length === 0) {
         return true
       }
-      writeDraftTrashRecords([])
-      await cleanupUnreferencedDraftAssets(records.flatMap(record => record.posts), [])
+      if (records.length > 0) {
+        writeDraftTrashRecords([])
+        await cleanupUnreferencedDraftAssets(records.flatMap(record => record.posts), [])
+      }
+      if (assetRecords.length > 0) {
+        writeDraftAssetTrashRecords([])
+        await removeDraftAssetTrashFiles(assetRecords)
+      }
       toast.success(`回收站已清空`)
       return true
     }

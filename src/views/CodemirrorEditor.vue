@@ -128,7 +128,7 @@ function getAttachmentDisplayName(src: string) {
 }
 
 function findPreviewAttachment(target: HTMLElement) {
-  if (!vaultStore.isVaultWorkspace || target.closest(`[data-attachment-missing]`)) {
+  if ((!vaultStore.isVaultWorkspace && !vaultStore.isDraftsWorkspace) || target.closest(`[data-attachment-missing]`)) {
     return null
   }
   const card = target.closest(`.docsplus-attachment-card[data-attachment-src]`) as HTMLElement | null

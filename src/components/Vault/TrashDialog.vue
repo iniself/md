@@ -51,6 +51,9 @@ function formatTime(timestamp: number) {
 
 function getKindLabel(entry: TrashEntryView) {
   if (entry.source === `drafts`) {
+    if (entry.kind === `asset`) {
+      return `草稿附件`
+    }
     return entry.kind === `folder` ? `草稿文件夹` : `草稿`
   }
   if (entry.kind === `asset`) {
