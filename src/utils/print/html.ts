@@ -323,11 +323,22 @@ function closePrintWindow() {
     }
   } catch (e) {}
 }
+function invokeTauriPrint() {
+  try {
+    if (window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke) {
+      window.__TAURI__.core.invoke("print_pdf_window").catch(function () { window.print() })
+    } else {
+      window.print()
+    }
+  } catch (e) {
+    try { window.print() } catch (_) {}
+  }
+}
 document.addEventListener("DOMContentLoaded", async () => {
   const previewer = new PagedModule.Previewer()
   await previewer.preview()
   window.onafterprint = closePrintWindow
-  window.print()
+  invokeTauriPrint()
 })
 `)
   }
