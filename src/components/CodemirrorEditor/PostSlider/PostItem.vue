@@ -68,8 +68,31 @@ function handleDragStart(id: string, e: DragEvent) {
 
 function togglePostExpanded(postId: string) {
   const targetPost = store.posts.find(p => p.id === postId)
-  if (targetPost) {
-    targetPost.collapsed = !targetPost.collapsed
+  if (!targetPost) {
+    return
+  }
+  targetPost.collapsed = !targetPost.collapsed
+  if (!store.autoCollapse) {
+    return
+  }
+  const ancestors = new Set<string>()
+  let parentId = targetPost.parentId ?? null
+  while (parentId) {
+    const parent = store.posts.find(p => p.id === parentId)
+    if (!parent || !parent.isFolder) {
+      break
+    }
+    ancestors.add(parent.id)
+    parentId = parent.parentId ?? null
+  }
+  for (const item of store.posts) {
+    if (!item.isFolder) {
+      continue
+    }
+    if (item.id === postId) {
+      continue
+    }
+    item.collapsed = !ancestors.has(item.id)
   }
 }
 

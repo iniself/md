@@ -154,43 +154,6 @@ const formatOptions = ref<Format[]>([`rgb`, `hex`, `hsl`, `hsv`])
         </div>
       </div>
       <div class="space-y-2">
-        <div class="flex items-center gap-2">
-          <h2>自动折叠</h2>
-          <Popover>
-            <PopoverTrigger as-child>
-              <button>
-                ?
-              </button>
-            </PopoverTrigger>
-            <PopoverContent class="w-64 text-sm">
-              <div class="space-y-2">
-                <div class="font-bold">
-                  自动折叠说明：
-                </div>
-                <p>开启：打开文件时自动折叠其他目录，只展开当前文件所在路径。</p>
-                <p>关闭：仍会定位并展开当前文件路径，但不会折叠其他目录。</p>
-              </div>
-            </PopoverContent>
-          </Popover>
-        </div>
-        <div class="grid grid-cols-5 justify-items-center gap-2">
-          <Button
-            class="w-full" variant="outline" :class="{
-              'border-black dark:border-white border-2': store.autoCollapse,
-            }" @click="!store.autoCollapse && store.autoCollapseChanged(true)"
-          >
-            开启
-          </Button>
-          <Button
-            class="w-full" variant="outline" :class="{
-              'border-black dark:border-white border-2': !store.autoCollapse,
-            }" @click="store.autoCollapse && store.autoCollapseChanged(false)"
-          >
-            关闭
-          </Button>
-        </div>
-      </div>
-      <div class="space-y-2">
         <h2>图注格式</h2>
         <div class="grid grid-cols-3 justify-items-center gap-2">
           <Button
@@ -373,6 +336,43 @@ const formatOptions = ref<Format[]>([`rgb`, `hex`, `hsl`, `hsv`])
             }" @click="store.isCenterHeader && store.centerHeaderChanged()"
           >
             靠左
+          </Button>
+        </div>
+      </div>
+      <div class="space-y-2">
+        <div class="flex items-center gap-2">
+          <h2>自动折叠</h2>
+          <Popover>
+            <PopoverTrigger as-child>
+              <button>
+                ?
+              </button>
+            </PopoverTrigger>
+            <PopoverContent class="w-64 text-sm">
+              <div class="space-y-2">
+                <div class="font-bold">
+                  自动折叠说明：
+                </div>
+                <p>开启：打开文件或文件夹时自动折叠其他目录，只展开当前路径。</p>
+                <p>关闭：仍会定位并展开当前文件路径，但不会折叠其他目录。</p>
+              </div>
+            </PopoverContent>
+          </Popover>
+        </div>
+        <div class="grid grid-cols-5 justify-items-center gap-2">
+          <Button
+            class="w-full" variant="outline" :class="{
+              'border-black dark:border-white border-2': store.autoCollapse,
+            }" @click="!store.autoCollapse && store.autoCollapseChanged(true)"
+          >
+            开启
+          </Button>
+          <Button
+            class="w-full" variant="outline" :class="{
+              'border-black dark:border-white border-2': !store.autoCollapse,
+            }" @click="store.autoCollapse && store.autoCollapseChanged(false)"
+          >
+            关闭
           </Button>
         </div>
       </div>
