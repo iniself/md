@@ -112,7 +112,7 @@ const commandGroup = [
     icon: FileText,
     kbd: [ctrlSign, 'P'],
     action: () => {
-      store.exportPdfDialogVisible = true
+      void store.requestExportPDF()
     },
   },
   {

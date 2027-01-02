@@ -88,7 +88,7 @@ const importMarkdownContent = useImportMarkdownContent()
             HTML 文件
           </MenubarItem>
           <MenubarSeparator />
-          <MenubarItem @click="exportPdfDialogVisible = true">
+          <MenubarItem @click="store.requestExportPDF(emit)">
             <FileText class="mr-2 size-4" />
             PDF 文档
           </MenubarItem>

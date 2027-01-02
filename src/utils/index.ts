@@ -534,14 +534,23 @@ export async function exportPDF(content: string) {
   const electronAPI = window.electronAPI
 
   if (pdfRuntime.type === `native`) {
-    const bodyDoc = createPDFBody(options, safeTitle, htmlStr, chatVarCss, printMargin, pdfLib)
-    const htmlDoc = bodyDoc + tailDoc
     if (store.isElectron && electronAPI) {
+      const bodyDoc = createPDFBody(options, safeTitle, htmlStr, chatVarCss, printMargin, pdfLib)
+      const htmlDoc = bodyDoc + tailDoc
       await electronAPI.printHtmlToPdf(store.posts[store.currentPostIndex].title, htmlDoc, {
         waitForPaged: false,
       })
       return
     }
+    const defaultOptions = {
+      topLeft: ``,
+      topRight: ``,
+      bottomLeft: ``,
+      bottomRight: ``,
+      isPageBreak: store.isPageBreak,
+    }
+    const bodyDoc = createPDFBody(defaultOptions, ``, htmlStr, chatVarCss, ``, pdfLib)
+    const htmlDoc = bodyDoc + tailDoc
     const printWindow = window.open(``, `_blank`)
     if (!printWindow) {
       console.error(`无法打开打印窗口`)
@@ -751,7 +760,14 @@ export async function exportPDFByTauri(content: string) {
   const exportTitle = safeTitle || store.posts[store.currentPostIndex]?.title || `output`
 
   if (pdfRuntime.type === `native`) {
-    const bodyDoc = createPDFBody(options, safeTitle, htmlStr, chatVarCss, printMargin, pdfLib)
+    const defaultOptions = {
+      topLeft: ``,
+      topRight: ``,
+      bottomLeft: ``,
+      bottomRight: ``,
+      isPageBreak: store.isPageBreak,
+    }
+    const bodyDoc = createPDFBody(defaultOptions, ``, htmlStr, chatVarCss, ``, pdfLib)
     const htmlDoc = bodyDoc + tailDoc
     try {
       await (window as any).__TAURI__.core.invoke(`export_pdf`, {

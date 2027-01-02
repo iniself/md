@@ -65,6 +65,12 @@ onMounted(() => {
               placeholder="留空则不显示"
               class="focus:border-gray-400 focus:ring-1 focus:ring-gray-300"
             />
+            <p
+              v-if="store.pdfLib === 'native' && store.isElectron && ['h1', 'h2'].includes(store.topRight.trim().toLowerCase())"
+              class="mt-1 text-xs text-amber-600 dark:text-amber-400"
+            >
+              native 模式下不支持 h1/h2 自动章节标题，请填写固定文字或切换到 paged / vivlio
+            </p>
           </div>
           <div class="mb-5">
             <Label class="mb-1 flex items-center text-sm font-medium">

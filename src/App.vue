@@ -34,7 +34,7 @@ function handleKeydown(e: KeyboardEvent) {
 
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === `p`) {
     e.preventDefault()
-    store.exportPdfDialogVisible = !store.exportPdfDialogVisible
+    void store.requestExportPDF()
   }
 
   if (

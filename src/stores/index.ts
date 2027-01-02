@@ -1331,6 +1331,14 @@ export const useStore = defineStore(`store`, () => {
     downloadFile(url, `${sanitizeTitle(post.title)}.png`, `image/png`)
   }
 
+  function requestExportPDF(emit?: any) {
+    if (pdfLib.value === `native` && !isElectron.value) {
+      return export2PDF(emit ?? (() => {}))
+    }
+    exportPdfDialogVisible.value = true
+    return Promise.resolve()
+  }
+
   // 导出编辑器内容为 PDF
   async function export2PDF(emit: any) {
     const post = getPostById(currentPostId.value)
@@ -1521,6 +1529,7 @@ export const useStore = defineStore(`store`, () => {
     svgBackgroundlessChanged,
 
     exportPdfDialogVisible,
+    requestExportPDF,
     exportHTMLDialogVisible,
 
     isCountStatus,
